@@ -17,7 +17,7 @@ export const SMS_KINDS = {
   MEMBER_PHONE_CHANGED: { group: 'FARMER', label: 'Tahadhari: namba ya simu imebadilishwa', who: 'Mkulima (namba ya zamani)', urgent: true, desc: 'Namba ya simu au ya malipo ikibadilishwa, namba ya ZAMANI inapata taarifa — kama si yeye, aripoti chama mara moja.' },
   MEMBER_RECEIPT: { group: 'FARMER', label: 'Risiti ya fedha alizolipa mkulima', who: 'Mkulima', urgent: false, desc: 'Kiingilio, ada au marejesho ya deni yakipokelewa: kiasi, namba ya risiti na deni lililobaki.' },
   ESTIMATE_APPROVED: { group: 'FARMER', label: 'Makisio ya mavuno yameidhinishwa', who: 'Mkulima', urgent: false, desc: 'Ekari na kilo zinazotarajiwa zikiidhinishwa na Meneja (ndizo msingi wa pembejeo zake).' },
-  INPUT_HANDED_OVER: { group: 'FARMER', label: 'Pembejeo alizopokea na deni', who: 'Mkulima', urgent: false, desc: 'Baada ya kukabidhiwa (bila OTP): pembejeo, thamani na deni lake la jumla.' },
+  INPUT_HANDED_OVER: { group: 'FARMER', label: 'Pembejeo alizopokea na deni', who: 'Mkulima', urgent: false, desc: 'Kila mkulima akikabidhiwa pembejeo (kwa OTP au bila): alichopokea, thamani na deni lake la jumla.' },
   LOAN_SENT: { group: 'FARMER', label: 'Mkopo umetumwa', who: 'Mkulima', urgent: false, desc: 'Mkopo wa kuni / grading / miti umetumwa: kiasi, riba na deni.' },
   SALE_SETTLED: { group: 'FARMER', label: 'Hesabu ya mauzo ya tumbaku', who: 'Mkulima', urgent: false, desc: 'Baada ya Meneja kuidhinisha: kilo, mauzo, makato na atakacholipwa.' },
   FARMER_STATEMENT: { group: 'FARMER', label: 'Kiungo salama cha taarifa ya mkulima', who: 'Mkulima', urgent: false, desc: 'Kiungo (siku 90) cha kuona mauzo, pembejeo na deni bila kuingia: kinaongezwa kwenye SMS ya hesabu ya mauzo, au mtumishi anakituma kutoka ukurasa wa mkulima.' },

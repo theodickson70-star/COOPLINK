@@ -191,7 +191,7 @@ export function InputIssueNew() {
 export function InputIssueDetail() {
   const { id } = useParams();
   const { may } = useAuth();
-  const { data, loading, error, reload } = useFetch<{ issue: Issue; handoverOtp?: boolean }>(`/input-issues/${id}`);
+  const { data, loading, error, reload } = useFetch<{ issue: Issue; handoverOtp?: boolean; farmerSms?: FarmerSms | null }>(`/input-issues/${id}`);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reason, setReason] = useState('');
   const act = useAction();
@@ -236,7 +236,7 @@ export function InputIssueDetail() {
         </div>
         {i.notes && <div className="card-pad muted">Maelezo: {i.notes}</div>}
       </section>
-      {i.status === 'ISSUED' && <Handover issue={i} otp={!!data.handoverOtp} canAct={may('issues.request')} onDone={reload} />}
+      {i.status === 'ISSUED' && <Handover issue={i} otp={!!data.handoverOtp} sms={data.farmerSms ?? null} canAct={may('issues.request')} onDone={reload} />}
       <Modal open={cancelOpen} title="Futa utoaji huu?" onClose={() => setCancelOpen(false)}
         footer={<><Button variant="secondary" onClick={() => setCancelOpen(false)}>Hapana</Button><Button variant="danger" busy={act.busy} disabled={reason.trim().length < 5} onClick={cancel}>Ndiyo, futa</Button></>}>
         <Alert kind="warn">Pembejeo zitarudi stoo na deni la {i.currency === 'USD' && i.totalUsd ? `${usd(i.totalUsd)} (${tsh(i.totalAmount)})` : tsh(i.totalAmount)} litafutwa kwa rekodi ya REVERSAL. Historia itabaki.</Alert>
@@ -248,7 +248,7 @@ export function InputIssueDetail() {
 }
 
 /** Kukabidhi mzigo kwa mkulima: kwa OTP (namba aliyopokea kwenye simu yake) au bila OTP kwa sababu */
-function Handover({ issue, otp, canAct, onDone }: { issue: Issue; otp: boolean; canAct: boolean; onDone: () => void }) {
+function Handover({ issue, otp, sms, canAct, onDone }: { issue: Issue; otp: boolean; canAct: boolean; onDone: () => void ; sms: FarmerSms | null }) {
   const [sent, setSent] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [manual, setManual] = useState(false);
@@ -268,6 +268,9 @@ function Handover({ issue, otp, canAct, onDone }: { issue: Issue; otp: boolean; 
     <section className="card no-print" style={{ marginTop: 16 }}><div className="card-pad stack">
       <div><h3 style={{ margin: 0 }}>Kabidhi mzigo kwa mkulima <Badge status="PENDING" label="Haijakabidhiwa" /></h3>
         <p className="muted" style={{ margin: '6px 0 0' }}>{otp ? 'Mkulima atapokea SMS yenye orodha ya pembejeo, thamani yake na namba ya uthibitisho. Akipokea mzigo, anakutajia namba hiyo — huo ndio ushahidi wake (badala ya karatasi).' : 'Thibitisha kuwa mkulima amepokea mzigo wote ulioorodheshwa hapo juu.'}</p></div>
+      {sms && (sms.on
+        ? <div className="muted st-small">📱 Baada ya kukabidhi, mkulima atapokea SMS ya pembejeo alizopokea na deni lake ({sms.phoneMasked}).</div>
+        : <Alert kind="warn">Mkulima HATAPOKEA SMS ya pembejeo: {sms.reason}.</Alert>)}
       <Alert>{act.error}</Alert>
       {otp && !manual && <>
         <Button variant="secondary" busy={act.busy && !sent} onClick={send}>{sent ? 'Tuma namba upya' : 'Tuma OTP kwa mkulima'}</Button>
@@ -288,6 +291,8 @@ function Handover({ issue, otp, canAct, onDone }: { issue: Issue; otp: boolean; 
     </div></section>
   );
 }
+
+interface FarmerSms { on: boolean; reason: string | null; phoneMasked: string | null }
 
 /** Kikundi cha dhamana cha mkulima (pembejeo zinatolewa kwa wanakikundi; kikundi kinadhamini deni). */
 function MemberGroupNote({ memberId }: { memberId: string }) {

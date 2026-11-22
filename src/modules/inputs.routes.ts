@@ -5,6 +5,8 @@
 //   /inputs/stock        salio la stoo, kupokea, marekebisho
 //   /input-issues        kutoa pembejeo kwa mkopo -> ledger ya mwanachama
 // =====================================================================
+import { maskPhone, normPhone } from '../lib/sms';
+import { getSetting } from '../lib/settings';
 import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
@@ -434,7 +436,8 @@ inputIssuesRouter.get(
     const { id } = uuidParam.parse(req.params);
     const [scoped] = await db.select({ id: issues.id }).from(issues).where(and(eq(issues.id, id), amcosScope(req, issues.amcosId)));
     if (!scoped) throw notFound('Utoaji wa pembejeo');
-    res.json({ issue: await loadIssue(id), handoverOtp: smsConfigured() && (await smsEnabled('ISSUE_HANDOVER_OTP')) });
+    const issue = await loadIssue(id);
+    res.json({ issue, handoverOtp: smsConfigured() && (await smsEnabled('ISSUE_HANDOVER_OTP')), farmerSms: issue ? await farmerSmsStatus(issue.memberId) : null });
   }),
 );
 
@@ -578,6 +581,22 @@ async function handoverTarget(req: Request, id: string) {
   return { issue, member };
 }
 
+/**
+ * v2.9.1: Je, mkulima atapata SMS ya pembejeo alizopokea? Inaonyeshwa kwa mtumishi kabla ya kukabidhi,
+ * ili ajue mapema (mf. Owner hajawasha SMS hii, au mkulima hana namba ya simu).
+ */
+async function farmerSmsStatus(memberId: string) {
+  const m = await db.query.members.findFirst({ where: eq(schema.members.id, memberId), columns: { phone: true, mobileMoneyNumber: true } });
+  const phone = m ? normPhone(farmerPhone(m) ?? '') : null;
+  const sw = await getSetting('switches');
+  let reason: string | null = null;
+  if (!smsConfigured()) reason = 'Huduma ya SMS haijaunganishwa kwenye mfumo';
+  else if (!sw.sms) reason = 'SMS zote zimezimwa na CoopLink kwa sasa';
+  else if (!(await smsEnabled('INPUT_HANDED_OVER'))) reason = 'SMS ya "Pembejeo alizopokea na deni" haijawashwa na CoopLink (Owner → SMS)';
+  else if (!phone) reason = 'Mkulima hana namba ya simu iliyosajiliwa — iongeze kwenye ukurasa wa mkulima';
+  return { on: !reason, reason, phoneMasked: phone ? maskPhone(phone) : null };
+}
+
 /** Tuma OTP kwa mkulima: SMS ina orodha ya pembejeo na thamani yake + namba ya uthibitisho */
 inputIssuesRouter.post(
   '/:id/handover/otp',
@@ -620,8 +639,8 @@ inputIssuesRouter.post(
         .where(and(eq(issues.id, issue.id), isNull(issues.handedOverAt))).returning();
       if (!u) throw conflict('Pembejeo hizi zimeshakabidhiwa');
       await audit(tx, req, { action: method === 'OTP' ? 'INPUT_HANDOVER_OTP' : 'INPUT_HANDOVER_MANUAL', entity: 'InputIssue', entityId: issue.id, amcosId: issue.amcosId, after: { method, note: b.note ?? null } });
-      // Kwa OTP mkulima alishapata orodha na thamani; bila OTP anapata taarifa sasa
-      if (method === 'MANUAL') await smsInputHandedOver(tx, member, issue, items);
+      // v2.9.1: kila kukabidhi (kwa OTP au bila) -> mkulima anapata SMS ya alichopokea na deni lake la sasa
+      await smsInputHandedOver(tx, member, issue, items);
       await smsGroupInputTaken(tx, member, issue, items);
       return u;
     });

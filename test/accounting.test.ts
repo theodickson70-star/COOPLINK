@@ -1281,6 +1281,11 @@ test('SMS: Owner anawasha huduma; OTP ya namba ya mkulima, kukabidhi pembejeo, d
   const i1 = await issue(M1.id);
   const d1 = (await call('GET', `/api/v1/input-issues/${i1}`, storekeeper)).body;
   assert.equal(d1.handoverOtp, true); assert.equal(d1.issue.handedOverAt, null);
+  // v2.9.1: mtumishi anaona mapema kama mkulima atapata SMS baada ya kukabidhi
+  assert.equal(d1.farmerSms.on, false); assert.match(d1.farmerSms.reason, /haijawashwa/);
+  assert.equal((await call('PUT', '/api/v1/owner/sms/events', owner, { events: { ...on, INPUT_HANDED_OVER: true }, confirmPassword: OWNER_PW })).status, 200);
+  const d1b = (await call('GET', `/api/v1/input-issues/${i1}`, storekeeper)).body;
+  assert.equal(d1b.farmerSms.on, true); assert.ok(d1b.farmerSms.phoneMasked);
   assert.equal((await call('POST', `/api/v1/input-issues/${i1}/handover/otp`, storekeeper)).status, 200);
   const sms = [...dryOutbox].reverse().find((x) => x.phone === tz(newPhone))!;
   assert.match(sms.text, /SMS-NPK/); assert.match(sms.text, /deni/);
@@ -1289,6 +1294,9 @@ test('SMS: Owner anawasha huduma; OTP ya namba ya mkulima, kukabidhi pembejeo, d
   const h = await call('POST', `/api/v1/input-issues/${i1}/handover`, storekeeper, { code: code2 });
   assert.equal(h.status, 200, JSON.stringify(h.body)); assert.equal(h.body.issue.handoverMethod, 'OTP');
   assert.equal((await call('POST', `/api/v1/input-issues/${i1}/handover`, storekeeper, { code: code2 })).status, 409);
+  // v2.9.1: hata kwa OTP, mkulima anapata SMS ya alichopokea na deni lake baada ya kukabidhi
+  const got = (await db.execute<{ message: string }>(sql`select message from sms_logs where kind = 'INPUT_HANDED_OVER' and reference_id = ${i1}`)).rows;
+  assert.equal(got.length, 1, 'SMS moja ya pembejeo alizopokea'); assert.match(got[0].message, /umepokea .*SMS-NPK.*Deni lako sasa/);
   const i2 = await issue(M1.id);
   const h2 = await call('POST', `/api/v1/input-issues/${i2}/handover`, storekeeper, { note: 'Mkulima hana simu leo — amesaini daftari' });
   assert.equal(h2.status, 200); assert.equal(h2.body.issue.handoverMethod, 'MANUAL');

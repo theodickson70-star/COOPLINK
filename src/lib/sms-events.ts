@@ -60,7 +60,7 @@ export async function smsMemberRegistered(tx: DbOrTx, m: Member) {
     text: `${chama}: Karibu ${first(m)}! Umesajiliwa kama mwanachama. Namba yako ya uanachama ni ${m.memberNo}. Itumie kila unapohudumiwa na chama.` });
 }
 
-/** Pembejeo alizokabidhiwa (bila OTP — kwa OTP mkulima alishapata orodha) + deni lake */
+/** Pembejeo alizokabidhiwa (kwa OTP au bila) + deni lake la sasa */
 export async function smsInputHandedOver(tx: DbOrTx, m: Member, issue: { id: string; issueNo: string; totalAmount: string; totalUsd: string | null }, items: string) {
   if (!(await smsEnabled('INPUT_HANDED_OVER'))) return;
   const chama = await amcosName(tx, m.amcosId);
