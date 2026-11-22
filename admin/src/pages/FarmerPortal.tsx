@@ -35,7 +35,7 @@ async function fapi<T>(path: string, opts: { method?: string; body?: unknown } =
 
 interface Me {
   member: { memberNo: string; firstName: string; middleName: string | null; lastName: string; village: string | null; status: string; sharesCount: number; entryFee: string | null; entryFeePaid: boolean; joinedAt: string };
-  amcos: { name: string; code: string; phone: string | null };
+  amcos: { name: string; code: string; phone: string | null; useShares?: boolean };
   mustChange: boolean; lastLoginAt: string | null;
 }
 
@@ -211,7 +211,7 @@ function Overview({ data, me, view, setView, seasonId, setSeasonId }: {
         <div><span>{t('Makato')}</span><strong>{tsh(s.deductions)}</strong></div>
         <div><span>{t('Malipo uliyopokea')}</span><strong>{tsh(s.paid)}</strong></div>
         {s.loans > 0 && <div><span>{t('Mikopo (kuni, grading, miti) na riba')}</span><strong>{tsh(s.loans)}</strong></div>}
-        <div><span>{t('Hisa')}</span><strong>{num(me.member.sharesCount)}</strong><small>{me.member.entryFeePaid ? t('Kiingilio kimelipwa') : t('Kiingilio hakijalipwa')}</small></div>
+        <div><span>{t(me.amcos.useShares === false ? 'Kiingilio' : 'Hisa')}</span><strong>{me.amcos.useShares === false ? (me.member.entryFee ? tsh(me.member.entryFee) : '—') : num(me.member.sharesCount)}</strong><small>{me.member.entryFeePaid ? t('Kiingilio kimelipwa') : t('Kiingilio hakijalipwa')}</small></div>
       </div>
 
       <nav className="fp-tabs no-print" aria-label={t('Sehemu')}>

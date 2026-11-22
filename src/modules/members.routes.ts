@@ -30,6 +30,12 @@ const m = schema.members;
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Tarehe iwe YYYY-MM-DD');
 const opt = <T extends z.ZodTypeAny>(s: T) => s.nullable().optional();
 
+/** v2.10: chama kinatumia hisa za wanachama? (vingine havina) */
+async function sharesOn(amcosId: string) {
+  const a = await db.query.amcos.findFirst({ where: eq(schema.amcos.id, amcosId), columns: { useShares: true } });
+  return a?.useShares !== false;
+}
+
 const memberBody = z.object({
   firstName: z.string().trim().min(2),
   middleName: opt(z.string().trim()),
@@ -286,6 +292,7 @@ membersRouter.post(
       skipInvalid: z.boolean().default(false),
     }).parse(req.body);
     const amcosId = await resolveWriteAmcosId(req);
+    if (!(await sharesOn(amcosId))) for (const r of body.rows) delete r.sharesCount; // v2.10: chama kisicho na hisa
     const checked = await checkRows(amcosId, body.rows);
     const good = checked.filter((c) => c.ok);
     const summary = { total: checked.length, ok: good.length, errors: checked.length - good.length, warnings: checked.filter((c) => c.warnings.length).length };
@@ -353,6 +360,7 @@ membersRouter.post(
     const body = memberBody.extend({ amcosId: z.string().uuid().optional() }).parse(req.body);
     const amcosId = await resolveWriteAmcosId(req, body.amcosId);
     const amcos = (await db.query.amcos.findFirst({ where: eq(schema.amcos.id, amcosId) }))!;
+    if (!amcos.useShares) delete body.sharesCount; // v2.10: chama kisicho na hisa
     // v2.9: kutoka foleni ya offline — ikitumwa mara ya pili, rekodi ileile inarudishwa (haisajiliwi mara mbili)
     const offRef = z.object({ clientRef: z.string().trim().min(8).max(64).optional() }).parse(req.body).clientRef;
     if (offRef) {
@@ -438,6 +446,8 @@ membersRouter.patch(
     const { id } = uuidParam.parse(req.params);
     const body = memberBody.partial().parse(req.body);
     const before = await findMemberScoped(req, id);
+    if (body.sharesCount !== undefined && !(await sharesOn(before.amcosId))) delete body.sharesCount; // v2.10
+    if (!Object.values(body).some((v) => v !== undefined)) return res.json({ member: before, unchanged: true }); // hakuna cha kubadilisha
     if (body.memberNo !== undefined && body.memberNo !== before.memberNo) {
       // Namba ya uanachama inabadilishwa na Meneja tu (inatumika kwenye risiti na ripoti)
       if (!canAmcos(req.auth!, 'members.approve')) throw badRequest('Namba ya uanachama inabadilishwa na Meneja tu');

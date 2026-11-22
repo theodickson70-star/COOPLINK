@@ -66,9 +66,12 @@ financeRouter.put('/doc-numbers', requireAmcosPerm('approvals.decide'), // Menej
   res.json(r);
 }));
 
-financeRouter.get('/categories', requireAmcosPerm('finance.read'), (_req, res) => {
-  res.json({ income: INCOME_CATEGORIES, expense: EXPENSE_CATEGORIES, farmerPayment: { PAYMENT: FARMER_PAYMENT_CATEGORIES.PAYMENT }, supplierPayment: SUPPLIER_PAYMENT_CATEGORIES });
-});
+financeRouter.get('/categories', requireAmcosPerm('finance.read'), ah(async (req, res) => {
+  // v2.10: chama kisicho na hisa hakioneshwi "Hisa za wanachama" kwenye mapato
+  const a = req.auth!.amcosId ? await db.query.amcos.findFirst({ where: eq(schema.amcos.id, req.auth!.amcosId), columns: { useShares: true } }) : null;
+  const income = a && !a.useShares ? Object.fromEntries(Object.entries(INCOME_CATEGORIES).filter(([k]) => k !== 'SHARE_CAPITAL')) : INCOME_CATEGORIES;
+  res.json({ income, expense: EXPENSE_CATEGORIES, farmerPayment: { PAYMENT: FARMER_PAYMENT_CATEGORIES.PAYMENT }, supplierPayment: SUPPLIER_PAYMENT_CATEGORIES });
+}));
 
 // ------------------------------ AKAUNTI ------------------------------
 async function findAccount(req: Request, id: string) {
@@ -220,6 +223,10 @@ financeRouter.post('/income', requireAmcosPerm('finance.record'), ah(async (req,
   const body = baseTxn.extend({ category: z.string(), memberId: z.string().uuid().nullable().optional(), marketId: z.string().uuid().nullable().optional() }).parse(req.body);
   if (!(body.category in INCOME_CATEGORIES)) throw badRequest('Aina ya mapato si sahihi');
   const amcosId = await resolveWriteAmcosId(req);
+  if (body.category === 'SHARE_CAPITAL') {
+    const a = await db.query.amcos.findFirst({ where: eq(schema.amcos.id, amcosId), columns: { useShares: true } });
+    if (a && !a.useShares) throw badRequest('Chama hiki hakina hisa za wanachama (Mipangilio → Wakulima)');
+  }
   await assertOpen(db, amcosId, body.txnDate ?? todayStr());
   // Malipo ya mnunuzi wa tumbaku yanaunganishwa na soko husika (kuona soko lipi bado halijalipwa)
   let marketId: string | null = null;

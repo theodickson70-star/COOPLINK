@@ -5,6 +5,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../lib/api';
+import { useAuth } from '../lib/auth';
 import { downloadCsv, parseCsv, rowsToObjects } from '../lib/csv';
 import { Alert, Badge, Button, PageHead } from '../components/ui';
 import { ConfirmDialog, Kpi, Section } from '../components/owner-ui';
@@ -38,6 +39,8 @@ interface Checked { row: number; ok: boolean; errors: string[]; warnings: string
 interface Result { summary: { total: number; ok: number; errors: number; warnings: number; created?: number }; rows?: Checked[] }
 
 export function MemberImport() {
+  const { amcos } = useAuth();
+  const tpl = amcos?.useShares === false ? TEMPLATE.filter((c) => c[0] !== 'sharesCount') : TEMPLATE; // v2.10
   const [file, setFile] = useState<string | null>(null);
   const [rows, setRows] = useState<Record<string, string>[]>([]);
   const [notes, setNotes] = useState<string[]>([]);
@@ -95,7 +98,7 @@ export function MemberImport() {
               <li>Hifadhi kwenye Excel kama <b>CSV UTF-8</b> (File → Save As), kisha pakia hapa chini.</li>
             </ol>
             <div className="actions">
-              <Button variant="secondary" onClick={() => downloadCsv('kiolezo-wakulima.csv', [TEMPLATE.map((c) => c[1]), TEMPLATE.map((c) => c[3])])}>Pakua kiolezo (CSV)</Button>
+              <Button variant="secondary" onClick={() => downloadCsv('kiolezo-wakulima.csv', [tpl.map((c) => c[1]), tpl.map((c) => c[3])])}>Pakua kiolezo (CSV)</Button>
               <label className="btn btn-primary" style={{ cursor: 'pointer' }}>
                 {busy ? 'Inakagua…' : file ? 'Chagua faili jingine' : 'Chagua faili la CSV'}
                 <input type="file" accept=".csv,text/csv" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void load(f); e.target.value = ''; }} />

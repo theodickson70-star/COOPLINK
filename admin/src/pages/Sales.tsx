@@ -4,7 +4,7 @@
 // =====================================================================
 import { useT } from '../lib/prefs';
 import { Fragment, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api, apiDownload, ApiError } from '../lib/api';
 import { CashOtpModal } from '../components/FarmerOtp';
 import { useAction, useFetch } from '../lib/hooks';
@@ -51,7 +51,11 @@ interface Rule { id: string; name: string; code: string; basis: string; basisLab
 export function Sales() {
   const t = useT();
   const { may } = useAuth();
-  const [tab, setTab] = useState<'markets' | 'buyers' | 'rules' | 'grades'>(() => { const q = new URLSearchParams(window.location.search).get('tab'); return q === 'buyers' || q === 'grades' || q === 'rules' ? q : 'markets'; });
+  // v2.10: kichupo kinafuata ?tab= (viungo vya "Njia ya kazi" vinafungua kichupo sahihi)
+  const [sp, setSp] = useSearchParams();
+  const q = sp.get('tab');
+  const tab: 'markets' | 'buyers' | 'rules' | 'grades' = q === 'buyers' || q === 'grades' || q === 'rules' ? q : 'markets';
+  const setTab = (v: typeof tab) => setSp(v === 'markets' ? {} : { tab: v }, { replace: true });
   const sum = useFetch<{ season: { name: string }; pending: { markets: number; open: number; waiting: number; bales: number; kg: string; usd: string; tzs: string }; farmers: number; kg: string; grossTzs: string; deductions: string; netTzs: string; paid: string; unpaid: string; deductionsByRule: { name: string; amount: string }[] }>('/sales/summary');
   return (
     <>
@@ -238,7 +242,13 @@ export function MarketDetail() {
   const { id } = useParams();
   const { may } = useAuth();
   const { data, reload } = useFetch<{ market: Market; limits?: Limits; bales: Bale[]; settlements: Settlement[]; batches: Batch[]; approval: { requestNo: string; status: string; decisionNote: string | null } | null }>(`/sales/markets/${id}`);
-  const [tab, setTab] = useState<'bales' | 'settle' | 'pay'>('bales');
+  const [sp, setSp] = useSearchParams();
+  const urlTab = sp.get('tab');
+  const [tab, setTab] = useState<'bales' | 'settle' | 'pay'>(urlTab === 'settle' || urlTab === 'pay' ? urlTab : 'bales');
+  // v2.10: kichupo kinaonekana kwenye anwani — "Njia ya kazi" inajua uko hatua gani, na viungo vyake vinafungua kichupo sahihi
+  useEffect(() => { if (urlTab === 'settle' || urlTab === 'pay' || urlTab === 'bales') setTab(urlTab); }, [urlTab]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if ((urlTab ?? 'bales') !== tab) setSp(tab === 'bales' ? {} : { tab }, { replace: true }); }, [tab]);
   const [edit, setEdit] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   const { busy, error, run } = useAction();

@@ -17,7 +17,7 @@ export function MemberDetail() {
   const { id } = useParams();
   const { data, error, loading, reload } = useFetch<{ member: Member; farms: Farm[]; balance: Balance | null; group: { groupId: string; name: string; groupNo: string } | null; photo: { updatedAt: string } | null }>(`/members/${id}`);
   const photoUrl = useMemberPhoto(id, data?.photo?.updatedAt);
-  const { may } = useAuth();
+  const { may, amcos } = useAuth();
   const st = useFetch<{ entries: Entry[] }>(may('ledger.read') ? `/members/${id}/statement` : null);
   const [edit, setEdit] = useState(false);
   const [farmOpen, setFarmOpen] = useState(false);
@@ -60,7 +60,7 @@ export function MemberDetail() {
             <dt>Kitambulisho</dt><dd>{m.nidaNumber ? `NIDA · ${m.nidaNumber}` : m.voterIdNumber ? `Kadi ya mpiga kura · ${m.voterIdNumber}` : '—'}</dd>
             <dt>Kijiji</dt><dd>{[m.village, m.hamlet].filter(Boolean).join(', ') || '—'}</dd>
             <dt>Alijiunga</dt><dd>{date(m.joinedAt)}</dd>
-            <dt>Hisa</dt><dd>{m.sharesCount}</dd>
+            {amcos?.useShares !== false && <><dt>Hisa</dt><dd>{m.sharesCount}</dd></>}
             <dt>Kiingilio</dt><dd>{m.entryFee ? tsh(m.entryFee) : '—'} {m.entryFeePaid ? <Badge status="APPROVED" label="Kimelipwa" /> : m.entryFee ? <Badge status="DRAFT" label="Hakijalipwa" /> : null}{m.entryFeePaid && m.entryFeeReference ? <span className="muted"> · {m.entryFeeReference}</span> : null}</dd>
             <dt>Mzamini</dt><dd>{m.guarantorName ? `${m.guarantorName} · ${phone(m.guarantorPhone)}` : '—'}</dd>
             <dt>Malipo</dt><dd>{m.preferredPayment === 'BANK' ? (m.bankAccountNumber ? `${m.bankName ?? 'Benki'} · ${m.bankAccountNumber}` : 'Benki · —') : m.preferredPayment === 'CASH' ? 'Taslimu' : m.mobileMoneyNumber ? `${({ MPESA: 'M-Pesa', AIRTEL_MONEY: 'Airtel Money', MIXX_BY_YAS: 'Mixx by Yas', HALOPESA: 'HaloPesa', TPESA: 'T-Pesa' } as Record<string, string>)[m.mobileMoneyProvider ?? ''] ?? ''} · ${phone(m.mobileMoneyNumber)}` : '—'}</dd>

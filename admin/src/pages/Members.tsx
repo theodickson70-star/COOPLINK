@@ -181,7 +181,8 @@ export function MemberForm({ initial, onSubmit, submitLabel, busy, error, editin
   editing?: boolean; currentPhoto?: string | null;
 }) {
   const t = useT();
-  const { may } = useAuth();
+  const { may, amcos } = useAuth();
+  const shares = amcos?.useShares !== false; // v2.10: vyama visivyo na hisa
   const draft = !editing ? readDraft() : null;
   const [f, setF] = useState<Form>(initial ?? draft?.f ?? EMPTY);
   const [idType, setIdType] = useState<IdType>(draft?.idType ?? (initial ? (initial.nidaNumber ? 'NIDA' : initial.voterIdNumber ? 'VOTER' : 'NONE') : 'NIDA'));
@@ -325,8 +326,8 @@ export function MemberForm({ initial, onSubmit, submitLabel, busy, error, editin
 
         {step === 1 && (
           <div className="form-grid">
-            <div className="form-section">{t('Hisa na kiingilio')}</div>
-            <TextField label="Idadi ya hisa" type="number" min={0} value={f.sharesCount} onChange={set('sharesCount')} />
+            <div className="form-section">{t(shares ? 'Hisa na kiingilio' : 'Kiingilio')}</div>
+            {shares && <TextField label="Idadi ya hisa" type="number" min={0} value={f.sharesCount} onChange={set('sharesCount')} />}
             <TextField label="Kiingilio cha uanachama (TSh)" type="number" min={0} value={f.entryFee} onChange={set('entryFee')} />
             {paidInSystem ? (
               <div className="field"><label>{t('Hali ya kiingilio')}</label><div><Badge status="APPROVED" label="Kimelipwa" /> <span className="muted">· {f.entryFeeReference}{f.entryFeePaidAt ? ` · ${date(f.entryFeePaidAt)}` : ''}</span></div></div>
@@ -397,7 +398,7 @@ export function MemberForm({ initial, onSubmit, submitLabel, busy, error, editin
               <div className="review-block">
                 <div className="review-title"><strong>{t('Uanachama')}</strong><button type="button" className="link-btn" onClick={() => go(1)}>{t('Badilisha')}</button></div>
                 <dl className="dl">
-                  <R k="Hisa" v={f.sharesCount} />
+                  {shares && <R k="Hisa" v={f.sharesCount} />}
                   <R k="Kiingilio" v={f.entryFee ? `TSh ${Number(f.entryFee).toLocaleString()} · ${f.entryFeePaid === 'yes' ? 'Kimelipwa' : 'Hakijalipwa'}` : ''} />
                   <R k="Mzamini" v={f.guarantorName ? `${f.guarantorName}${f.guarantorPhone ? ` · ${f.guarantorPhone}` : ''}` : ''} />
                   <R k="Mrithi" v={f.nextOfKinName ? `${f.nextOfKinName}${f.nextOfKinRelation ? ` (${f.nextOfKinRelation})` : ''}` : ''} />

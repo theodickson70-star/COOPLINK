@@ -140,7 +140,7 @@ settingsRouter.get('/', ah(async (req, res) => {
     season: { current: season ? { name: season.name, status: season.status, startDate: season.startDate, endDate: season.endDate } : null, kgPerAcre: a.kgPerAcre },
     farmers: { portal: a.farmerPortal, members: members[0]?.n ?? 0, lastMemberNo: lastMember[0]?.no ?? null, code: a.code },
     finance, stock, sms,
-    creditMode: a.creditMode, canEditCreditMode: req.auth!.role === 'AMCOS_ADMIN',
+    creditMode: a.creditMode, canEditCreditMode: req.auth!.role === 'AMCOS_ADMIN', useShares: a.useShares,
     docs: { footer: a.docFooter, showBank: a.docShowBank, theme: a.docTheme, bank: main ? { name: main.name, bankName: main.bankName, accountNumber: main.accountNumber } : null },
     recent: acc.edit.profile || acc.edit.finance || acc.edit.docs ? recent : [],
   });
@@ -239,6 +239,29 @@ settingsRouter.put('/credit-mode', ah(async (req, res) => {
     await audit(tx, req, { action: 'AMCOS_CREDIT_MODE_SET', entity: 'Amcos', entityId: amcosId, amcosId, before, after: { creditMode, reason } });
   });
   res.json({ creditMode });
+}));
+
+/**
+ * v2.10: HISA ZA WANACHAMA — vyama vingine havina hisa. Zikizimwa: sehemu ya hisa inaondoka kwenye usajili,
+ * ukurasa wa mkulima, portal ya mkulima na makundi ya mapato. Idadi ya hisa zilizokwisha andikwa haifutwi.
+ */
+settingsRouter.put('/shares', ah(async (req, res) => {
+  if (req.auth!.role !== 'AMCOS_ADMIN') throw forbidden('Ni Meneja pekee anayeweza kubadilisha mpangilio wa hisa');
+  const { useShares, reason } = z.object({
+    useShares: z.boolean(),
+    reason: z.string().trim().min(10, 'Eleza sababu (angalau herufi 10) — mf. uamuzi wa bodi wa tarehe fulani').max(300),
+    confirmPassword: z.string().optional(), confirmCode: z.string().optional(),
+  }).parse(req.body);
+  await requireReauth(req);
+  const amcosId = await resolveWriteAmcosId(req);
+  const before = await db.query.amcos.findFirst({ where: eq(schema.amcos.id, amcosId), columns: { useShares: true } });
+  if (!before) throw notFound('Chama');
+  if (before.useShares === useShares) throw badRequest(useShares ? 'Hisa tayari zinatumika' : 'Hisa tayari zimezimwa');
+  await db.transaction(async (tx) => {
+    await tx.update(schema.amcos).set({ useShares }).where(eq(schema.amcos.id, amcosId));
+    await audit(tx, req, { action: 'AMCOS_SHARES_SET', entity: 'Amcos', entityId: amcosId, amcosId, before, after: { useShares, reason } });
+  });
+  res.json({ useShares });
 }));
 
 // ------------------------------ NYARAKA (Meneja / Mhasibu) ------------------------------

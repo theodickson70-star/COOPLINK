@@ -85,6 +85,8 @@ const load_Billing_pages = () => import('./pages/Billing');
 const Billing = lazyPage(load_Billing_pages, 'Billing');
 const BillingReceipt = lazyPage(load_Billing_pages, 'BillingReceipt');
 PAGE_LOADERS.push(load_Billing_pages);
+const load_Workflow = () => import('./pages/Workflow');
+const Workflow = lazyPage(load_Workflow, 'Workflow');
 const load_Members_pages = () => import('./pages/Members');
 const Members = lazyPage(load_Members_pages, 'Members');
 const MemberNew = lazyPage(load_Members_pages, 'MemberNew');
@@ -303,6 +305,7 @@ export default function App() {
           <Route element={<Protected><Layout /></Protected>}>
             <Route index element={<Workspace />} />
             <Route path="approvals" element={<Need p={['approvals.read']}><Approvals /></Need>} />
+            <Route path="mtiririko" element={<Workflow />} />
             <Route path="oversight" element={<Need p={['oversight.read']}><OversightHome /></Need>} />
             <Route path="oversight/inspections" element={<Need p={['oversight.read']}><OversightInspections /></Need>} />
             <Route path="oversight/inspections/:id" element={<Need p={['oversight.read']}><OversightInspectionDetail /></Need>} />

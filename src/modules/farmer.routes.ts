@@ -114,7 +114,7 @@ farmerRouter.use(farmerAuth);
 
 farmerRouter.get('/me', ah(async (req, res) => {
   const m = req.farmer!;
-  const a = (await db.query.amcos.findFirst({ where: eq(schema.amcos.id, m.amcosId), columns: { name: true, code: true, phone: true } }))!;
+  const a = (await db.query.amcos.findFirst({ where: eq(schema.amcos.id, m.amcosId), columns: { name: true, code: true, phone: true, useShares: true } }))!;
   res.json({
     member: { memberNo: m.memberNo, firstName: m.firstName, middleName: m.middleName, lastName: m.lastName, village: m.village, status: m.status,
       sharesCount: m.sharesCount, entryFee: m.entryFee, entryFeePaid: m.entryFeePaid, joinedAt: m.joinedAt, preferredPayment: m.preferredPayment },

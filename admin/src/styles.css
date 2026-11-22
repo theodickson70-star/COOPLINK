@@ -2959,3 +2959,67 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .off-cost { font-weight: 700; padding-bottom: 12px; }
 .off-total { display: flex; justify-content: space-between; align-items: center; margin: 14px 0; padding: 12px 14px; border-radius: 12px; background: #EAF5EE; }
 .off-total b { font-size: 18px; font-family: var(--font-head); }
+
+/* ---- v2.10: Njia ya kazi (flow strip) ---- */
+.flow-strip { margin: -4px 0 18px; padding: 10px 12px 12px; border-radius: 16px; border: 1px solid var(--line); background: var(--glass-strong); }
+.flow-strip.min { padding-bottom: 10px; }
+.fs-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.fs-title { display: inline-flex; align-items: center; gap: 6px; font: 700 12px var(--font-head); letter-spacing: .06em; text-transform: uppercase; color: var(--green); }
+.fs-flow { font: 600 13.5px var(--font-head); color: var(--head); }
+.fs-flows { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.fs-flows button { border: 1px solid var(--line); background: var(--paper); color: var(--muted); border-radius: 999px; padding: 4px 11px; font: 600 12.5px var(--font-head); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.fs-flows button.on { background: var(--forest); border-color: var(--forest); color: #fff; }
+.fs-flows button i, .fs-go i { font-style: normal; background: var(--gold); color: #1d1a0f; border-radius: 999px; padding: 0 7px; font-size: 11.5px; font-weight: 700; }
+.fs-sp { flex: 1; }
+.fs-map { font-size: 12.5px; color: var(--green); text-decoration: none; font-weight: 600; }
+.fs-map:hover { text-decoration: underline; }
+.fs-min { border: 0; background: none; color: var(--muted); font-size: 12.5px; cursor: pointer; padding: 2px 4px; }
+.fs-steps { list-style: none; margin: 10px 0 0; padding: 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.fs-steps::-webkit-scrollbar { display: none; }
+.fs-step { flex: 1 0 auto; min-width: 128px; position: relative; }
+.fs-step > a, .fs-step > span { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 12px; text-decoration: none; color: inherit; height: 100%; border: 1px solid transparent; }
+.fs-step > a:hover { background: var(--line-2); border-color: var(--line); }
+.fs-n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: none; font: 700 12px var(--font-head); background: var(--line-2); color: var(--muted); }
+.fs-l { display: flex; flex-direction: column; line-height: 1.2; min-width: 0; }
+.fs-l b { font: 600 13px var(--font-head); color: var(--head); white-space: nowrap; }
+.fs-l small { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.fs-step.done .fs-n { background: rgba(31, 122, 82, .14); color: var(--green); }
+.fs-step.here > span { background: var(--forest); border-color: var(--forest); }
+.fs-step.here .fs-n { background: var(--gold); color: #1d1a0f; }
+.fs-step.here .fs-l b { color: #fff; }
+.fs-step.here .fs-l small { color: rgba(255, 255, 255, .75); }
+.fs-step.other { opacity: .62; }
+.fs-step.other.here { opacity: 1; }
+.fs-step:not(:last-child)::after { content: ''; position: absolute; right: -5px; top: 50%; width: 4px; height: 2px; background: var(--line); }
+.fs-next { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 13px; color: var(--muted); }
+.fs-go { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px; border-radius: 999px; background: var(--green); color: #fff; text-decoration: none; font: 600 13px var(--font-head); }
+.fs-go:hover { filter: brightness(1.08); }
+.flow-strip.min .fs-next { margin-top: 8px; padding-top: 8px; }
+
+/* ---- v2.10: Ramani ya mtiririko wa kazi ---- */
+.wf-legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: -4px 0 16px; }
+.wf-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.wf-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.wf-dot.mine { background: var(--green); }
+.wf-dot.other { background: var(--line); border: 1px solid var(--muted); }
+.wf-dot.wait { background: var(--gold); }
+.wf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.wf-flow { border: 1px solid var(--line); border-radius: 18px; background: var(--paper); padding: 16px; }
+.wf-flow header { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
+.wf-flow h3 { margin: 0; font-size: 16px; color: var(--head); }
+.wf-flow header p { margin: 3px 0 0; font-size: 13px; }
+.wf-flow ol { list-style: none; margin: 0; padding: 0; }
+.wf-step { display: flex; gap: 12px; align-items: flex-start; position: relative; padding: 10px 0; }
+.wf-step:not(:last-child)::before { content: ''; position: absolute; left: 13px; top: 38px; bottom: -6px; width: 2px; background: var(--line); }
+.wf-n { width: 28px; height: 28px; border-radius: 50%; flex: none; display: grid; place-items: center; font: 700 13px var(--font-head); background: var(--green); color: #fff; position: relative; z-index: 1; }
+.wf-step.other .wf-n { background: var(--line-2); color: var(--muted); border: 1px solid var(--line); }
+.wf-step.wait .wf-n { box-shadow: 0 0 0 3px rgba(201, 162, 39, .35); }
+.wf-body { flex: 1; min-width: 0; }
+.wf-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.wf-top b { font: 600 14px var(--font-head); color: var(--head); }
+.wf-who { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--line-2); color: var(--muted); }
+.wf-count { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--gold); color: #1d1a0f; font-weight: 700; }
+.wf-body p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+.wf-go { flex: none; align-self: center; font-size: 12.5px; font-weight: 600; color: var(--green); text-decoration: none; padding: 5px 10px; border-radius: 10px; border: 1px solid var(--line); }
+.wf-go:hover { background: var(--line-2); }
+@media (max-width: 520px) { .wf-grid { grid-template-columns: 1fr; } .fs-step { min-width: 112px; } }

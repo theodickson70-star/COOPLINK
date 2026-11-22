@@ -57,6 +57,7 @@ export interface Amcos {
   mainBank?: { name: string; bankName: string | null; accountNumber: string | null } | null;
   /** Utaratibu wa mikopo ya pembejeo */
   creditMode?: 'GROUP' | 'INDIVIDUAL';
+  useShares?: boolean;
 }
 
 export const PLATFORM_ROLES: Role[] = ['SUPER_ADMIN', 'FINANCE_MANAGER', 'TECH_SUPPORT', 'CUSTOMER_SUPPORT', 'MARKETING_MANAGER'];

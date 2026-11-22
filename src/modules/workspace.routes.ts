@@ -173,3 +173,29 @@ workspaceRouter.get('/setup', ah(async (req, res) => {
   ];
   res.json({ steps, done: steps.filter((s) => s.done).length, total: steps.length });
 }));
+
+/**
+ * v2.10: MTIRIRIKO WA KAZI — idadi nyepesi za "kinachosubiri hatua" kwa kila hatua ya mtiririko
+ * (pembejeo, mauzo, fedha). Inatumika na ukanda wa "Njia ya kazi" juu ya kurasa na ukurasa wa Mtiririko.
+ * Hesabu tu (hakuna majina wala kiasi) — kila mtumishi wa chama anaziona; kurasa zenyewe zinakagua ruhusa.
+ */
+workspaceRouter.get('/flow', ah(async (req, res) => {
+  const a = req.auth!.amcosId;
+  if (!a || !isAmcosStaff(req.auth!.role)) return res.json({ counts: {} });
+  const [r] = (await db.execute<Record<string, number>>(sql`select
+    (select count(*) from members where amcos_id = ${a} and status = 'PENDING')::int as "membersPending",
+    (select count(*) from approval_requests where amcos_id = ${a} and status = 'PENDING' and type = 'STOCK_RECEIPT')::int as "stockPending",
+    (select count(*) from input_issues where amcos_id = ${a} and status = 'PENDING_APPROVAL')::int as "issuesPending",
+    (select count(*) from input_issues where amcos_id = ${a} and status = 'ISSUED' and handed_over_at is null and issued_at > now() - interval '60 days')::int as "issuesToHand",
+    (select count(*) from purchase_requests where amcos_id = ${a} and status = 'PENDING_APPROVAL')::int as "purchasesPending",
+    (select count(*) from purchase_requests where amcos_id = ${a} and status in ('APPROVED', 'PARTIALLY_RECEIVED'))::int as "purchasesToReceive",
+    (select count(*) from markets where amcos_id = ${a} and status in ('SCHEDULED', 'OPEN'))::int as "marketsOpen",
+    (select count(*) from settlements where amcos_id = ${a} and status = 'DRAFT')::int as "settlementsDraft",
+    (select count(*) from settlements where amcos_id = ${a} and status = 'APPROVED')::int as "settlementsUnpaid",
+    (select count(*) from payment_batches where amcos_id = ${a} and status = 'DRAFT')::int as "batchesPending",
+    (select count(*) from payment_batches where amcos_id = ${a} and status in ('APPROVED', 'PROCESSING', 'PARTIAL'))::int as "batchesToPay",
+    (select count(*) from finance_transactions where amcos_id = ${a} and status = 'PENDING_APPROVAL')::int as "txnsPending",
+    (select count(*) from finance_transactions where amcos_id = ${a} and status = 'APPROVED')::int as "txnsToPost",
+    (select count(*) from approval_requests where amcos_id = ${a} and status = 'PENDING')::int as "approvalsPending"`)).rows;
+  res.json({ counts: r ?? {} });
+}));

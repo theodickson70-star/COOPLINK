@@ -115,6 +115,7 @@ export const amcos = pgTable('amcos', {
   inputCurrency: currencyEnum().notNull().default('TZS'),
   /** v2.3: utaratibu wa mikopo ya pembejeo — GROUP (dhamana ya kikundi) au INDIVIDUAL (deni la mkulima binafsi) */
   creditMode: text().notNull().default('GROUP'),
+  useShares: boolean().notNull().default(true), // v2.10: chama kina hisa za wanachama? (vingine havina)
   kgPerAcre: numeric({ precision: 10, scale: 2 }).notNull().default('560'), // makisio: kilo za tumbaku kwa ekari (mf. @560)
   postalAddress: text(),                                                      // mf. S.L.P 149 Urambo (kwa fomu zilizochapishwa)
   // Profaili ya chama (Mipangilio → Profaili; Meneja). Jina, code na namba ya usajili ni za Owner tu.

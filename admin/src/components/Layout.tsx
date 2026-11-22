@@ -13,6 +13,7 @@ import { NotificationBell } from './NotificationBell';
 import { PrefSwitches, useT } from '../lib/prefs';
 import { LegalLinks } from './LegalLinks';
 import { hasGuide, OPEN_GUIDE, PageGuide } from './PageGuide';
+import { FlowStrip } from './FlowStrip';
 import { prefetchPages } from '../lib/prefetch';
 import type { BillingData } from '../pages/Billing';
 import { date, tsh } from '../lib/format';
@@ -52,6 +53,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
   { section: 'Nyumbani', items: [
     { to: '/', label: 'Dashibodi', icon: I.home },
     { to: '/approvals', label: 'Idhini', icon: I.tasks, perm: ['approvals.read'] },
+    { to: '/mtiririko', label: 'Mtiririko wa kazi', icon: I.route, roles: ['AMCOS_ADMIN', 'ACCOUNTANT', 'CLERK'] },
     { to: '/oversight', label: 'Ukaguzi na Maagizo', icon: I.shield, perm: ['oversight.respond'] },
   ] },
   {
@@ -345,7 +347,7 @@ export function Layout() {
               <p>{lockMsg ?? fees.error}</p>
               <Button onClick={logout}>{t('Toka')}</Button>
             </section>
-          ) : <>{isFinPath(loc.pathname) && <FinanceTabs may={(p) => may(p)} />}<PageGuide /><Suspense fallback={<Loading />}><Outlet /></Suspense></>}
+          ) : <>{isFinPath(loc.pathname) && <FinanceTabs may={(p) => may(p)} />}<PageGuide /><FlowStrip /><Suspense fallback={<Loading />}><Outlet /></Suspense></>}
           <CommandPalette open={palette.open} onClose={() => palette.setOpen(false)} members={may('members.read')}
             pages={[...NAV.flatMap((g) => g.items.map((it) => ({ ...it, section: g.section }))), ...FIN_TABS.map((it) => ({ ...it, section: 'Fedha' }))]
               .filter((it) => !(officer && it.to === '/') && (!it.roles || can(...it.roles)) && (!it.perm || may(...it.perm))) as PaletteItem[]} />

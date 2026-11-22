@@ -32,7 +32,7 @@ interface Data {
   };
   season: { current: { name: string; status: string; startDate: string; endDate: string } | null; kgPerAcre: string };
   farmers: { portal: boolean; members: number; lastMemberNo: string | null; code: string };
-  creditMode: 'GROUP' | 'INDIVIDUAL'; canEditCreditMode: boolean;
+  creditMode: 'GROUP' | 'INDIVIDUAL'; canEditCreditMode: boolean; useShares: boolean;
   finance: null | {
     inputCurrency: 'TZS' | 'USD'; hasFxRate: boolean; mainAccountId: string | null;
     accounts: { id: string; name: string; kind: string; bankName: string | null; accountNumber: string | null }[];
@@ -330,6 +330,7 @@ function FarmersTab({ d, onSaved }: { d: Data; onSaved: () => void }) {
   return (
     <div className="stack">
       <CreditModeSec d={d} onSaved={onSaved} />
+      <SharesSec d={d} onSaved={onSaved} />
       <Sec title="Portal ya wakulima" sub="Wakulima wanaona deni, mauzo na pembejeo zao kwenye simu kwa PIN.">
         {showPortal ? <PortalSummary /> : (
           <div className="st-row"><div className="grow"><b>{t('Portal imezimwa')}</b><span>{t('Meneja ndiye anayeiwasha.')}</span></div><Pill value="CANCELLED" label="Imezimwa" /></div>
@@ -355,6 +356,59 @@ const CREDIT_MODES = [
   { k: 'INDIVIDUAL' as const, title: 'Deni la mkulima binafsi', icon: 'user' as const,
     lines: ['Pembejeo zinatolewa kwa mkulima mmoja mmoja.', 'Kila mkulima anabeba deni lake mwenyewe — hakuna anayekatwa kwa deni la mwenzake.', 'Vikundi havitumiki kwenye madeni (menyu ya Vikundi inafichwa).'] },
 ];
+/** v2.10: Hisa za wanachama — vyama vingine havina hisa */
+function SharesSec({ d, onSaved }: { d: Data; onSaved: () => void }) {
+  const t = useT();
+  const { refresh, user } = useAuth();
+  const [pick, setPick] = useState<boolean | null>(null);
+  const [reason, setReason] = useState('');
+  const [pw, setPw] = useState('');
+  const [code, setCode] = useState('');
+  const act = useAction();
+  const save = async () => {
+    const r = await act.run(() => api('/settings/shares', { method: 'PUT', body: { useShares: pick, reason, confirmPassword: pw, confirmCode: code || undefined } }));
+    if (r) { setPick(null); setReason(''); setPw(''); setCode(''); onSaved(); await refresh(); }
+  };
+  const opts = [
+    { k: true, icon: 'handCoins' as const, title: 'Chama kina hisa', lines: ['Idadi ya hisa inaandikwa wakati wa kusajili mkulima.', 'Malipo ya hisa yanapokelewa kama mapato ("Hisa za wanachama").', 'Mkulima anaona hisa zake kwenye portal.'] },
+    { k: false, icon: 'groups' as const, title: 'Chama hakina hisa', lines: ['Sehemu ya hisa haionekani kwenye usajili, ukurasa wa mkulima wala portal.', 'Kundi la mapato "Hisa za wanachama" linaondolewa.', 'Hisa zilizokwisha andikwa hazifutwi (zinarudi ukiwasha tena).'] },
+  ];
+  return (
+    <Sec title="Hisa za wanachama" sub="Vyama vingine havina hisa. Chagua kinachofaa chama chako — Meneja tu, kwa nenosiri.">
+      <div className="cm-grid">
+        {opts.map((m) => {
+          const on = d.useShares === m.k;
+          return (
+            <div key={String(m.k)} className={`cm-card ${on ? 'on' : ''}`}>
+              <div className="cm-top">
+                <span className={`stat-chip ${on ? 'chip-green' : 'chip-gold'}`}><Icon name={m.icon} /></span>
+                <b>{t(m.title)}</b>
+                {on ? <span className="cm-badge">{t('Inatumika')}</span> : d.canEditCreditMode && <Button size="sm" variant="secondary" onClick={() => setPick(m.k)}>{t('Tumia huu')}</Button>}
+              </div>
+              <ul>{m.lines.map((l) => <li key={l}>{t(l)}</li>)}</ul>
+            </div>
+          );
+        })}
+      </div>
+      {pick !== null && (
+        <div className="cm-confirm">
+          <Alert>{act.error}</Alert>
+          <label className="field"><span className="label">{t('Sababu (mf. uamuzi wa bodi wa tarehe…)')}</span>
+            <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} /></label>
+          <div className="form-grid">
+            <TextField label="Nenosiri lako" type="password" autoComplete="current-password" value={pw} onChange={setPw} />
+            {user?.totpEnabled && <TextField label="Msimbo wa 2FA" inputMode="numeric" maxLength={6} value={code} onChange={(v) => setCode(v.replace(/\D/g, ''))} />}
+          </div>
+          <div className="actions">
+            <Button busy={act.busy} disabled={reason.trim().length < 10 || !pw} onClick={save}>{t('Thibitisha mabadiliko')}</Button>
+            <Button variant="ghost" onClick={() => setPick(null)}>{t('Ghairi')}</Button>
+          </div>
+        </div>
+      )}
+    </Sec>
+  );
+}
+
 function CreditModeSec({ d, onSaved }: { d: Data; onSaved: () => void }) {
   const t = useT();
   const { refresh, user } = useAuth();

@@ -1604,6 +1604,36 @@ test('Hati rasmi: Stakabadhi R-/Hati ya Malipo PV- (kuendelea kutoka kitabu), mi
   assert.equal(rv.kind, 'RECEIPT'); assert.equal(rv.lines.length, 3);
 });
 
+test('Hisa ni hiari kwa kila chama; mtiririko wa kazi unaonyesha idadi halisi', async () => {
+  const sh = (body: any, tok = manager) => call('PUT', '/api/v1/settings/shares', tok, body);
+  assert.equal((await call('GET', '/api/v1/settings', manager)).body.useShares, true, 'chaguo-msingi: hisa zipo');
+  assert.equal((await sh({ useShares: false, reason: 'Chama hakina hisa (bodi)', confirmPassword: 'Staff12345' }, accountant)).status, 403, 'Meneja pekee');
+  assert.equal((await sh({ useShares: false, reason: 'Chama hakina hisa (bodi)' })).status, 403, 'nenosiri linahitajika');
+  assert.equal((await sh({ useShares: false, reason: 'fupi', confirmPassword: 'Staff12345' })).status, 400, 'sababu inahitajika');
+  assert.equal((await sh({ useShares: false, reason: 'Chama hakina hisa (bodi)', confirmPassword: 'Staff12345' })).status, 200);
+  assert.equal((await sh({ useShares: false, reason: 'Chama hakina hisa (bodi)', confirmPassword: 'Staff12345' })).status, 400, 'tayari zimezimwa');
+  assert.equal((await call('GET', '/api/v1/auth/me', manager)).body.amcos.useShares, false);
+  const cats = (await call('GET', '/api/v1/finance/categories', accountant)).body;
+  assert.ok(!('SHARE_CAPITAL' in cats.income), 'kundi la hisa limeondoka');
+  const inc = await call('POST', '/api/v1/finance/income', accountant, { category: 'SHARE_CAPITAL', amount: '10000', accountId: cash.id, description: 'Hisa' });
+  assert.equal(inc.status, 400, 'mapato ya hisa yanakataliwa');
+  // mkulima mpya: hisa zinapuuzwa
+  const mem = await newMember('Hisa');
+  const upd = await call('PATCH', `/api/v1/members/${mem.id}`, storekeeper, { sharesCount: 7 });
+  assert.ok(upd.status < 300, JSON.stringify(upd.body));
+  assert.equal((await call('GET', `/api/v1/members/${mem.id}`, manager)).body.member.sharesCount, 0, 'hisa hazihifadhiwi');
+  const audit = (await db.execute<{ n: number }>(sql`select count(*)::int as n from audit_logs where action = 'AMCOS_SHARES_SET'`)).rows[0];
+  assert.ok(audit.n >= 1, 'badiliko limeandikwa audit');
+  assert.equal((await sh({ useShares: true, reason: 'Kurudisha hisa (majaribio)', confirmPassword: 'Staff12345' })).status, 200);
+  assert.ok('SHARE_CAPITAL' in (await call('GET', '/api/v1/finance/categories', accountant)).body.income);
+
+  // Mtiririko: idadi zinatoka database
+  const f = (await call('GET', '/api/v1/workspace/flow', storekeeper)).body.counts;
+  for (const k of ['membersPending', 'issuesPending', 'issuesToHand', 'settlementsDraft', 'txnsPending', 'txnsToPost', 'approvalsPending']) assert.equal(typeof f[k], 'number', k);
+  const [p] = (await db.execute<{ n: number }>(sql`select count(*)::int as n from members where amcos_id = (select amcos_id from members where id = ${mem.id}) and status = 'PENDING'`)).rows;
+  assert.equal(f.membersPending, p.n, 'idadi halisi ya wanaosubiri');
+});
+
 test('Chama cha mafunzo: Owner pekee anafuta data yote, watumishi wanabaki, namba zinaanza upya, kinga zinabaki', async () => {
   const path = `/api/v1/owner/amcos/${amcosId}`;
   const code = (await call('GET', path, owner)).body.amcos.code;
