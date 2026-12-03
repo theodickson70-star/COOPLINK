@@ -13,7 +13,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, lastAccessSms, resendAccess, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -108,7 +108,9 @@ ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req,
       where v.group_id = ${g.id} order by v.created_at desc limit 200`),
     db.select().from(X).where(eq(X.groupId, g.id)).orderBy(desc(X.createdAt)),
   ]);
-  res.json({ group: g, members, balance, payments: payments.rows, expenses, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
+  // hali ya SMS ya kuingia (uanachama / PIN) ya kila mwanachama: imefika / imeshindwa na sababu
+  const sms = await lastAccessSms(members.map((m) => m.phone));
+  res.json({ group: g, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance, payments: payments.rows, expenses, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
 }));
 
 ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(async (req, res) => {
@@ -121,7 +123,20 @@ ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(
     return r;
   });
   const d = await sendWelcome(r);
-  res.status(201).json({ member: r.member, delivery: { status: d.status, pin: d.pin } });
+  res.status(201).json({ member: r.member, delivery: { status: d.status, error: d.error, pin: d.pin } });
+}));
+
+/**
+ * PIN mpya kwa mwanachama ambaye SMS haikumfikia. mode SMS: inatumwa kwa SMS (PIN inaonekana hapa TU SMS ikishindwa).
+ * mode SCREEN: haitumwi kwa SMS — inaonyeshwa kwa Owner baada ya kuthibitisha nenosiri; kumbukumbu ya ukaguzi inaandikwa.
+ */
+ownerVikundiRouter.post('/members/:id/resend', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ mode: z.enum(['SMS', 'SCREEN']).default('SMS'), confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  if (b.mode === 'SCREEN') await requireReauth(req);
+  const r = await resendAccess(id, { screen: b.mode === 'SCREEN' });
+  await audit(db, req, { action: b.mode === 'SCREEN' ? 'VIKUNDI_PIN_SHOWN' : 'VIKUNDI_PIN_RESENT', entity: 'VikundiMember', entityId: id, after: { memberNo: r.member.memberNo, sms: r.status } });
+  res.json({ delivery: { status: r.status, error: r.error, pin: r.pin } });
 }));
 
 ownerVikundiRouter.post('/:id/status', requirePermission('vikundi.manage'), ah(async (req, res) => {

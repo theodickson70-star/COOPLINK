@@ -20,7 +20,7 @@ import { sendNow } from '../lib/sms';
 import { D, fmt2 } from '../lib/money';
 import { lockMinutes, weakPin } from './farmer.routes';
 import {
-  abandonVikundiPayment, addMember, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
+  abandonVikundiPayment, addMember, resendAccess, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
   smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
 } from '../lib/vikundi';
 import { TeePayError } from '../lib/teepay';
@@ -205,7 +205,21 @@ vikundiRouter.post('/groups/:id/members', pinChanged, ah(async (req, res) => {
     return r;
   });
   const d = await sendWelcome(r);
-  res.status(201).json({ member: { id: r.member.id, memberNo: r.member.memberNo, status: r.member.status }, delivery: { status: d.status, pin: d.pin } });
+  res.status(201).json({ member: { id: r.member.id, memberNo: r.member.memberNo, status: r.member.status }, delivery: { status: d.status, error: d.error, pin: d.pin } });
+}));
+
+/** Kiongozi anamtumia mwanachama PIN mpya kwa SMS (PIN inaonekana hapa TU SMS ikishindwa kutumwa) */
+vikundiRouter.post('/groups/:id/members/:mid/resend', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { mid } = z.object({ mid: z.string().uuid() }).parse(req.params);
+  const { m } = await myMembership(req, id);
+  leaderOnly(m);
+  const t = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, mid), eq(M.groupId, id)) });
+  if (!t || t.status === 'LEFT') throw notFound('Mwanachama');
+  if (t.id === m.id) throw badRequest('Kwa PIN yako mwenyewe tumia "Badilisha PIN" au "Umesahau PIN?"');
+  const r = await resendAccess(t.id);
+  await log(req, 'VIKUNDI_PIN_RESENT', t.id, { byMember: m.memberNo, sms: r.status });
+  res.json({ delivery: { status: r.status, error: r.error, pin: r.pin } });
 }));
 
 /** Kiongozi anaondoa mwanachama (hafutwi — anakuwa LEFT; michango yake inabaki kwenye kumbukumbu) */

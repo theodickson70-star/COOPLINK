@@ -200,6 +200,7 @@ export function OwnerVikundiDetail() {
   const [add, setAdd] = useState(false);
   const [status, setStatus] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
+  const [pinFor, setPinFor] = useState<Row | null>(null);
   if (!d.data) return <Loading />;
   const { group: g, members, balance: b, payments, expenses } = d.data;
   return (
@@ -210,6 +211,7 @@ export function OwnerVikundiDetail() {
         {has('vikundi.manage') && <Button variant={g.status === 'ACTIVE' ? 'danger' : 'primary'} onClick={() => setStatus(true)}>{g.status === 'ACTIVE' ? 'Simamisha' : 'Washa tena'}</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
+      {pinFor && <ResendPin m={pinFor} onClose={() => setPinFor(null)} onDone={(msg) => { setPinFor(null); setOk(msg); d.reload(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa: {g.statusReason}. Michango na maombi mapya hayapokelewi.</Alert>}
       <div className="grid grid-4">
         <Stat label="Salio la kikundi" value={money(b.balance)} tone="green" />
@@ -219,11 +221,13 @@ export function OwnerVikundiDetail() {
       </div>
       <Section pad={false} title={`Wanachama (${members.length})`}>
         <div className="table-wrap"><table className="table">
-          <thead><tr><th>Namba</th><th>Jina</th><th>Cheo</th><th>Simu</th><th className="num">Michango</th><th>Hali</th></tr></thead>
+          <thead><tr><th>Namba</th><th>Jina</th><th>Cheo</th><th>Simu</th><th className="num">Michango</th><th>Hali</th><th>SMS ya kuingia</th>{has('vikundi.manage') && <th />}</tr></thead>
           <tbody>{members.map((m) => (
             <tr key={m.id}><td>{m.memberNo}</td><td>{m.name}</td><td>{ROLES[m.role]}</td><td>{local(m.phone)}</td>
               <td className="num">{money(m.total)}<div className="muted" style={{ fontSize: 12 }}>mara {m.count}</div></td>
-              <td><Badge status={MST[m.status]?.[0] ?? m.status} label={MST[m.status]?.[1]} /></td></tr>
+              <td><Badge status={MST[m.status]?.[0] ?? m.status} label={MST[m.status]?.[1]} /></td>
+              <td style={{ fontSize: 12, maxWidth: 260 }}><AccessSms s={m.accessSms} /></td>
+              {has('vikundi.manage') && <td>{m.status !== 'LEFT' && <Button size="sm" variant="secondary" onClick={() => setPinFor(m)}>PIN mpya</Button>}</td>}</tr>
           ))}</tbody>
         </table></div>
       </Section>
@@ -265,12 +269,48 @@ function AddMember({ groupId, onClose, onDone }: { groupId: string; onClose: () 
   return (
     <Modal open title="Ongeza mwanachama" onClose={onClose}
       footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!f.name || !f.phone} onClick={async () => {
-        const r = await act.run(() => api<{ member: Row; delivery: { status: string; pin: string | null } }>(`/owner/vikundi/${groupId}/members`, { method: 'POST', body: f }));
-        if (r) onDone(r.delivery.pin ? `${r.member.memberNo} ameongezwa. SMS haikufika — mpe PIN ${r.delivery.pin} (ataibadilisha akiingia).` : `${r.member.memberNo} ameongezwa na kutumiwa PIN kwa SMS.`);
+        const r = await act.run(() => api<{ member: Row; delivery: { status: string; error?: string | null; pin: string | null } }>(`/owner/vikundi/${groupId}/members`, { method: 'POST', body: f }));
+        if (r) onDone(r.delivery.pin ? `${r.member.memberNo} ameongezwa. SMS haikutumwa${r.delivery.error ? ` (${r.delivery.error})` : ''} — mpe PIN ${r.delivery.pin} (ataibadilisha akiingia).` : `${r.member.memberNo} ameongezwa na kutumiwa SMS ya uanachama.`);
       }}>Ongeza</Button></>}>
       <Alert>{act.error}</Alert>
       <PhoneNameFields phone={f.phone} onPhone={(v) => setF((s) => ({ ...s, phone: v }))} name={f.name} onName={(v) => setF((s) => ({ ...s, name: v }))} autoFocus />
       <SelectField label="Cheo" value={f.role} onChange={(v) => setF({ ...f, role: v })} options={Object.entries(ROLES).map(([value, label]) => ({ value, label }))} />
+    </Modal>
+  );
+}
+
+const SMS_ST: Record<string, [string, string]> = { DELIVERED: ['ACTIVE', 'Imefika'], SENT: ['PENDING', 'Imetumwa'], QUEUED: ['PENDING', 'Foleni'], FAILED: ['REJECTED', 'Imeshindwa'], SKIPPED: ['REJECTED', 'Haikutumwa'] };
+function AccessSms({ s }: { s: Row | null }) {
+  if (!s) return <span className="muted">Hakuna SMS iliyorekodiwa</span>;
+  return <><Badge status={SMS_ST[s.status]?.[0] ?? s.status} label={SMS_ST[s.status]?.[1] ?? s.status} /> <span className="muted">{dateTime(s.at)}</span>
+    {s.error && <div style={{ color: 'var(--danger, #b42318)' }}>{s.error}</div>}</>;
+}
+
+/** PIN mpya: kwa SMS, au (SMS isipofika kabisa) ionyeshwe hapa baada ya kuthibitisha nenosiri */
+function ResendPin({ m, onClose, onDone }: { m: Row; onClose: () => void; onDone: (msg: string) => void }) {
+  const [pw, setPw] = useState('');
+  const [shown, setShown] = useState<string | null>(null);
+  const act = useAction();
+  const go = async (mode: 'SMS' | 'SCREEN') => {
+    const r = await act.run(() => api<{ delivery: { status: string; error: string | null; pin: string | null } }>(`/owner/vikundi/members/${m.id}/resend`, { method: 'POST', body: { mode, confirmPassword: mode === 'SCREEN' ? pw : undefined } }));
+    if (!r) return;
+    if (r.delivery.pin) setShown(r.delivery.pin);
+    else onDone(`PIN mpya imetumwa kwa SMS kwa ${m.name} (${local(m.phone)}).`);
+  };
+  return (
+    <Modal open title={`PIN mpya — ${m.name}`} onClose={shown ? () => onDone('PIN mpya imetolewa') : onClose}
+      footer={shown ? <Button onClick={() => onDone('PIN mpya imetolewa')}>Nimempa</Button> : <><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} onClick={() => go('SMS')}>Tuma kwa SMS</Button></>}>
+      <Alert>{act.error}</Alert>
+      {shown ? <>
+        <Alert kind="warn">Mpe {m.name} ({local(m.phone)}) PIN hii mwenyewe. Ataingia cooplink.site/vikundi na kulazimika kuibadilisha.</Alert>
+        <p style={{ fontSize: 32, fontWeight: 800, letterSpacing: 8, textAlign: 'center' }}>{shown}</p>
+      </> : <>
+        <p className="muted">PIN ya zamani itafutwa. PIN mpya itatumwa kwa SMS (sender ID COOPLINK) kwenda {local(m.phone)}.</p>
+        <div className="form-section">SMS haifiki kabisa?</div>
+        <p className="muted" style={{ fontSize: 13 }}>Thibitisha nenosiri lako ili PIN ionyeshwe hapa (haitumwi kwa SMS). Kitendo hiki kinaandikwa kwenye kumbukumbu za ukaguzi.</p>
+        <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} />
+        <Button variant="secondary" busy={act.busy} disabled={!pw} onClick={() => go('SCREEN')}>Onyesha PIN hapa</Button>
+      </>}
     </Modal>
   );
 }

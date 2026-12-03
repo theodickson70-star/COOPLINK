@@ -15,7 +15,7 @@
 //   5. Salio la kikundi = michango iliyofanikiwa − matumizi yaliyolipwa − matumizi yaliyoidhinishwa (yanayosubiri kulipwa).
 //      Ombi jipya haliwezi kuzidi salio linalopatikana.
 // =====================================================================
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db, schema, type DbOrTx } from '../db';
 import { D, fmt2, tshText } from './money';
@@ -64,7 +64,7 @@ export async function vkNext(tx: DbOrTx, key: 'GROUP' | 'RECEIPT' | 'EXPENSE') {
 /** PIN ya mwanzo: tarakimu 4 isiyo dhaifu (inatumwa kwa SMS tu, haionyeshwi kwa mtu yeyote) */
 export function newPin() {
   for (;;) {
-    const p = String(Math.floor(1000 + Math.random() * 9000));
+    const p = String(randomInt(1000, 10000));
     if (!/^(\d)\1+$/.test(p) && !['1234', '2345', '3456', '4567', '5678', '6789', '9876', '8765', '7654', '6543', '5432', '4321'].includes(p)) return p;
   }
 }
@@ -108,10 +108,14 @@ export async function addMember(tx: DbOrTx, o: { groupId: string; name: string; 
   if (!o.verified && name.split(' ').length < 2) throw badRequest('Weka jina kamili (jina la kwanza na la mwisho)');
   let person = await tx.query.vikundiPeople.findFirst({ where: eq(PE.phone, o.phone) });
   let pin: string | null = null;
+  const bcrypt = await import('bcryptjs');
   if (!person) {
     pin = newPin();
-    const bcrypt = await import('bcryptjs');
     [person] = await tx.insert(PE).values({ phone: o.phone, name, pinHash: await bcrypt.default.hash(pin, 10) }).returning();
+  } else if (person.pinMustChange) {
+    // hajawahi kuingia (hajui PIN ya mwanzo, au SMS yake haikufika): anapewa PIN mpya kwenye SMS hii
+    pin = newPin();
+    [person] = await tx.update(PE).set({ pinHash: await bcrypt.default.hash(pin, 10), tokenVersion: person.tokenVersion + 1, failedPins: 0, lockedUntil: null }).where(eq(PE.id, person.id)).returning();
   }
   const dup = await tx.query.vikundiMembers.findFirst({ where: and(eq(M.groupId, g.id), eq(M.personId, person.id)) });
   if (dup && dup.status !== 'LEFT') throw conflict(`${local(o.phone)} tayari ni mwanachama wa kikundi hiki (${dup.memberNo})`);
@@ -155,7 +159,35 @@ export async function sendWelcome(r: { member: { id: string; memberNo: string };
   const tail = `Lipa ada ya usajili ${tsh(r.group.joinFee)} mara moja ili uanze kuchangia.`;
   const text = `${head}${r.pin ? ` na PIN ${r.pin}` : ' na PIN yako'}. ${tail}`;
   const d = await sendNow({ kind: 'VIKUNDI_ACCESS', phone: r.person.phone, text, logText: r.pin ? text.replace(` PIN ${r.pin}`, ' PIN ****') : text, referenceType: 'VikundiMember', referenceId: r.member.id });
-  return { status: d.status, pin: d.status === 'SENT' ? null : r.pin };
+  return { status: d.status, error: d.error ?? null, pin: d.status === 'SENT' ? null : r.pin };
+}
+
+/**
+ * Kutuma upya SMS ya uanachama na PIN MPYA (PIN ya zamani inafutwa; lazima aibadilishe akiingia).
+ * screen = true: PIN haitumwi kwa SMS — inaonyeshwa kwa Owner (baada ya kuthibitisha nenosiri) ampe mhusika mwenyewe.
+ */
+export async function resendAccess(memberId: string, o: { screen?: boolean } = {}) {
+  const m = await db.query.vikundiMembers.findFirst({ where: eq(M.id, memberId) });
+  if (!m || m.status === 'LEFT') throw notFound('Mwanachama');
+  const g = (await db.query.vikundiGroups.findFirst({ where: eq(G.id, m.groupId) }))!;
+  const p = (await db.query.vikundiPeople.findFirst({ where: eq(PE.id, m.personId) }))!;
+  const pin = newPin();
+  const bcrypt = await import('bcryptjs');
+  const [person] = await db.update(PE).set({ pinHash: await bcrypt.default.hash(pin, 10), pinMustChange: true, tokenVersion: p.tokenVersion + 1, failedPins: 0, lockedUntil: null })
+    .where(eq(PE.id, p.id)).returning();
+  if (o.screen) return { status: 'SCREEN' as const, error: null, pin, member: m, phone: person.phone };
+  const d = await sendWelcome({ member: m, person, pin, group: g });
+  return { ...d, member: m, phone: person.phone };
+}
+
+/** Hali ya SMS ya mwisho ya kuingia (uanachama / PIN) kwa kila namba — Owner tu */
+export async function lastAccessSms(phones: string[]) {
+  if (!phones.length) return {} as Record<string, { status: string; error: string | null; at: string }>;
+  const rows = (await db.execute<{ phone: string; status: string; error: string | null; at: string }>(sql`
+    select distinct on (phone) phone, status::text as status, error, created_at as at from sms_logs
+    where kind = 'VIKUNDI_ACCESS' and phone in ${sql.raw(`(${phones.map((x) => `'${x.replace(/[^0-9]/g, '')}'`).join(',')})`)}
+    order by phone, created_at desc`)).rows;
+  return Object.fromEntries(rows.map((r) => [r.phone, { status: r.status, error: r.error, at: r.at }]));
 }
 
 // ---------------------------------------------------------------------

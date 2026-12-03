@@ -267,6 +267,25 @@ test('Owner: muhtasari, kusimamisha kikundi, ada ya usajili kwenye mipangilio', 
   assert.equal((await call('POST', `/api/v1/owner/vikundi/${groupId}/status`, owner, { status: 'ACTIVE', reason: 'Uchunguzi umekamilika' })).status, 200);
   assert.equal((await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 300, confirmPassword: 'OwnerPass2026' })).status, 400, 'chini ya TSh 500');
   assert.equal((await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, confirmPassword: 'OwnerPass2026' })).status, 200);
+  // hali ya SMS ya kuingia inaonekana kwa Owner; PIN mpya kwa SMS au kwenye skrini (kwa nenosiri)
+  const det = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
+  const sec = det.members.find((x: any) => x.role === 'KATIBU');
+  assert.equal(sec.accessSms?.status, 'SENT', 'hali ya SMS ya uanachama inaonekana');
+  const rs = await call('POST', `/api/v1/owner/vikundi/members/${sec.id}/resend`, owner, { mode: 'SMS' });
+  assert.equal(rs.status, 200, JSON.stringify(rs.body));
+  assert.equal(rs.body.delivery.status, 'SENT');
+  assert.equal(rs.body.delivery.pin, null, 'SMS ikitumwa, Owner haoni PIN');
+  const newPin = (await smsPin(L.KATIBU))!;
+  assert.equal((await call('POST', '/api/v1/vikundi/login', undefined, { phone: loc(L.KATIBU), pin: newPin })).body.mustChange, true, 'PIN mpya inafanya kazi');
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/members/${sec.id}/resend`, owner, { mode: 'SCREEN' })).status, 403, 'kuonyesha PIN kunahitaji nenosiri');
+  const sc = await call('POST', `/api/v1/owner/vikundi/members/${sec.id}/resend`, owner, { mode: 'SCREEN', confirmPassword: 'OwnerPass2026' });
+  assert.match(sc.body.delivery.pin, /^\d{4}$/);
+  assert.equal((await call('POST', '/api/v1/vikundi/login', undefined, { phone: loc(L.KATIBU), pin: sc.body.delivery.pin })).status, 200);
+  // kiongozi anamtumia mwanachama PIN upya (si yeye mwenyewe)
+  const mem = det.members.find((x: any) => x.role === 'MWANACHAMA');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${sec.id}/resend`, member)).status, 403, 'mwanachama wa kawaida hawezi');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${mem.id}/resend`, chair)).body.delivery.status, 'SENT');
+  assert.equal((await call('GET', '/api/v1/vikundi/me', member)).status, 401, 'PIN mpya inafuta vikao vya zamani');
   // PIN mpya kwa SMS (jibu ni lilelile hata namba isipokuwepo)
   const f1 = await call('POST', '/api/v1/vikundi/forgot-pin', undefined, { phone: loc(L.KATIBU) });
   const f2 = await call('POST', '/api/v1/vikundi/forgot-pin', undefined, { phone: loc(ph()) });

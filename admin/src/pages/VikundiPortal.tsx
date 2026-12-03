@@ -209,7 +209,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
           <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>)}
       </div>
       {view === 'home' && <MyPayments rows={d.myPayments} />}
-      {view === 'members' && <Members rows={d.members} me={mine.memberId} />}
+      {view === 'members' && <Members rows={d.members} me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)} />}
       {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
       <div className="fp-actions"><Button variant="ghost" onClick={() => setView('pin')}>Badilisha PIN</Button></div>
     </div>
@@ -229,14 +229,24 @@ function MyPayments({ rows }: { rows: Row[] }) {
   );
 }
 
-function Members({ rows, me }: { rows: Row[]; me: string }) {
+function Members({ rows, me, gid, onMsg }: { rows: Row[]; me: string; gid: string | null; onMsg: (m: string) => void }) {
   const max = Math.max(1, ...rows.map((r) => Number(r.total)));
+  const [busy, setBusy] = useState<string | null>(null);
+  const resend = async (m: Row) => {
+    setBusy(m.id);
+    try {
+      const r = await vapi<{ delivery: { status: string; error: string | null; pin: string | null } }>(`/groups/${gid}/members/${m.id}/resend`, { method: 'POST' });
+      onMsg(r.delivery.pin ? `SMS haikutumwa kwa ${m.name}${r.delivery.error ? ` (${r.delivery.error})` : ''}. Mpe PIN hii mwenyewe: ${r.delivery.pin} — ataibadilisha akiingia.` : `PIN mpya imetumwa kwa SMS kwa ${m.name}.`);
+    } catch (x) { onMsg((x as Error).message); } finally { setBusy(null); }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
   return (
     <div className="card fp-list">{rows.filter((r) => r.status !== 'LEFT').map((m) => (
       <div className="fp-led vk-mem" key={m.id}>
         <div><strong>{m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
           <i className="vk-bar"><b style={{ width: `${(Number(m.total) / max) * 100}%` }} /></i></div>
-        <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small></div>
+        <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small>
+          {gid && m.id !== me && <button type="button" className="vk-link" disabled={busy === m.id} onClick={() => resend(m)}>{busy === m.id ? 'Inatuma…' : 'Tuma PIN upya'}</button>}</div>
       </div>
     ))}</div>
   );
@@ -344,8 +354,8 @@ function AddMember({ gid, onClose, onDone }: { gid: string; onClose: () => void;
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
-    try { const r = await vapi<{ member: Row; delivery: { pin: string | null } }>(`/groups/${gid}/members`, { method: 'POST', body: { name: name || undefined, phone } });
-      onDone(r.delivery.pin ? `${name} ameongezwa (${r.member.memberNo}). SMS haikufika — mpe PIN ${r.delivery.pin}; ataibadilisha akiingia.` : `${name} ameongezwa (${r.member.memberNo}) na kutumiwa PIN kwa SMS.`); }
+    try { const r = await vapi<{ member: Row; delivery: { pin: string | null; error?: string | null } }>(`/groups/${gid}/members`, { method: 'POST', body: { name: name || undefined, phone } });
+      onDone(r.delivery.pin ? `${name} ameongezwa (${r.member.memberNo}). SMS haikutumwa${r.delivery.error ? ` (${r.delivery.error})` : ''} — mpe PIN ${r.delivery.pin}; ataibadilisha akiingia.` : `${name} ameongezwa (${r.member.memberNo}) na kutumiwa SMS ya uanachama yenye PIN.`); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
