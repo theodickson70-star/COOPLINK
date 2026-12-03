@@ -13,7 +13,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkNext, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -37,7 +37,7 @@ ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, r
   res.json({ groups: rows, totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee });
 }));
 
-const leader = z.object({ name: z.string().trim().min(3).max(80), phone: phoneSchema });
+const leader = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema });
 ownerVikundiRouter.post('/', requirePermission('vikundi.manage'), ah(async (req, res) => {
   const b = z.object({
     name: z.string().trim().min(3, 'Weka jina la kikundi').max(80),
@@ -46,11 +46,14 @@ ownerVikundiRouter.post('/', requirePermission('vikundi.manage'), ah(async (req,
     region: z.string().trim().max(60).optional(), district: z.string().trim().max(60).optional(),
     contributionAmount: z.coerce.number().int().min(0).max(5_000_000).optional(),
     contributionFrequency: z.enum(['WEEKLY', 'MONTHLY', 'ANY']).default('MONTHLY'),
-    approvalsRequired: z.coerce.number().int().min(1).max(2).default(1),
-    leaders: z.object({ MWENYEKITI: leader, KATIBU: leader.optional(), MWEKA_HAZINA: leader }),
+    // viongozi watatu ni lazima: fedha zinatolewa TU wote watatu wakiidhinisha
+    leaders: z.object({ MWENYEKITI: leader, KATIBU: leader, MWEKA_HAZINA: leader }),
   }).parse(req.body);
-  const phones = Object.values(b.leaders).filter(Boolean).map((l) => l!.phone);
+  const phones = Object.values(b.leaders).map((l) => l.phone);
   if (new Set(phones).size !== phones.length) throw badRequest('Kila kiongozi awe na namba yake ya simu');
+  // majina yanatoka usajili wa mobile money (kabla ya muamala wa DB)
+  const names = {} as Record<'MWENYEKITI' | 'KATIBU' | 'MWEKA_HAZINA', { name: string; verified: boolean }>;
+  for (const role of ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const) names[role] = await vkName(b.leaders[role].phone, b.leaders[role].name, `Simu ya ${VK_ROLES[role]}`);
   const joinFee = (await getSetting('vikundi')).joinFee;
   const added: Awaited<ReturnType<typeof addMember>>[] = [];
   const out = await db.transaction(async (tx) => {
@@ -58,11 +61,10 @@ ownerVikundiRouter.post('/', requirePermission('vikundi.manage'), ah(async (req,
     const [g] = await tx.insert(G).values({
       code, name: b.name, type: b.type, description: b.description || null, region: b.region || null, district: b.district || null,
       contributionAmount: b.contributionAmount ? fmt2(b.contributionAmount) : null, contributionFrequency: b.contributionFrequency,
-      approvalsRequired: b.approvalsRequired, joinFee: fmt2(joinFee), createdById: req.auth!.userId,
+      approvalsRequired: VK_APPROVALS, joinFee: fmt2(joinFee), createdById: req.auth!.userId,
     }).returning();
     for (const role of ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const) {
-      const l = b.leaders[role];
-      if (l) added.push(await addMember(tx, { groupId: g.id, name: l.name, phone: l.phone, role, byUserId: req.auth!.userId }));
+      added.push(await addMember(tx, { groupId: g.id, name: names[role].name, phone: b.leaders[role].phone, role, byUserId: req.auth!.userId, verified: names[role].verified }));
     }
     await audit(tx, req, { action: 'VIKUNDI_GROUP_CREATE', entity: 'VikundiGroup', entityId: g.id, after: { code, name: g.name, type: g.type, joinFee: g.joinFee, leaders: phones.length } });
     return g;
@@ -111,9 +113,10 @@ ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req,
 
 ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const b = z.object({ name: z.string().trim().min(3).max(80), phone: phoneSchema, role: z.enum(['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA', 'MWANACHAMA']).default('MWANACHAMA') }).parse(req.body);
+  const b = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema, role: z.enum(['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA', 'MWANACHAMA']).default('MWANACHAMA') }).parse(req.body);
+  const who = await vkName(b.phone, b.name);
   const r = await db.transaction(async (tx) => {
-    const r = await addMember(tx, { groupId: id, ...b, byUserId: req.auth!.userId });
+    const r = await addMember(tx, { groupId: id, name: who.name, phone: b.phone, role: b.role, byUserId: req.auth!.userId, verified: who.verified });
     await audit(tx, req, { action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, role: b.role } });
     return r;
   });
@@ -156,6 +159,9 @@ ownerVikundiRouter.post('/expenses/:id/paid', requirePermission('vikundi.payout'
     const e = await tx.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
     if (!e) throw notFound('Ombi');
     if (e.status !== 'APPROVED') throw conflict(e.status === 'PAID' ? 'Tayari limelipwa' : 'Ombi hili halijaidhinishwa na viongozi wa kikundi');
+    // ulinzi wa ziada: viongozi watatu tofauti lazima wawe wameidhinisha
+    const ok = new Set(((e.decisions as { memberId: string; decision: string }[]) ?? []).filter((d) => d.decision === 'APPROVE').map((d) => d.memberId));
+    if (ok.size < VK_APPROVALS) throw conflict(`Ombi hili lina idhini ${ok.size} tu — fedha zinatolewa viongozi wote ${VK_APPROVALS} wakiidhinisha`);
     const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
     const bal = await groupBalance(tx, g.id);
     // fedha zilizopo lazima zitoshe (zilizoidhinishwa zimeshahifadhiwa — salio halisi lazima liwe ≥ kiasi)

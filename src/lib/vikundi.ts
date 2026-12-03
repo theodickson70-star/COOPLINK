@@ -6,8 +6,11 @@
 //   1. Owner (CoopLink) anafungua kikundi na viongozi wake. Kiongozi anaongeza wanachama.
 //   2. Kila mwanachama analipa ADA YA USAJILI mara moja (mf. TSh 1,240) — ni mapato ya CoopLink, si ya kikundi.
 //      Uanachama unakuwa hai ada ikithibitishwa na mtoa huduma wa malipo.
-//   3. Michango inalipwa kwa simu (TeePay / Abliner). Inarekodiwa TU mtoa huduma akisema "succeeded".
-//   4. Matumizi / msaada: kiongozi anaomba, viongozi wengine (idadi ya kikundi) wanaidhinisha — aliyeomba hajiidhinishi.
+//   3. Michango inalipwa kwa simu kupitia Abliner (TeePay ni akiba tu Abliner ikishindwa). Inarekodiwa TU mtoa huduma akisema "succeeded".
+//      Jina la mwanachama linatoka usajili wa mobile money wa namba yake (Abliner Name Lookup) — haliandikwi kwa mkono.
+//   4. Matumizi / msaada: fedha zinatolewa TU viongozi WATATU (Mwenyekiti, Katibu, Mweka hazina) wakiidhinisha kwa PIN zao.
+//      Aliyeomba anathibitisha ombi kwa PIN yake (idhini ya kwanza); wawili waliobaki wanaidhinisha. Mmoja akikataa, ombi limekataliwa.
+//      Wanachama wote wanapata SMS ombi likiidhinishwa na fedha zikitolewa.
 //      CoopLink inatuma fedha na kuweka kumbukumbu ya muamala halisi. Hakuna kinachowekwa "imelipwa" bila kumbukumbu hiyo.
 //   5. Salio la kikundi = michango iliyofanikiwa − matumizi yaliyolipwa − matumizi yaliyoidhinishwa (yanayosubiri kulipwa).
 //      Ombi jipya haliwezi kuzidi salio linalopatikana.
@@ -21,6 +24,8 @@ import { enqueue, sendNow, smsEnabled, type SmsMessage } from './sms';
 import { getSetting } from './settings';
 import { TeePayError } from './teepay';
 import { type AblinerTxn } from './abliner';
+import { resolvePhoneName } from './name-lookup';
+import { AppError } from './errors';
 import { anyProvider, buildRequest, fromAbliner, PROVIDER_NAME, providerOrder, readRemote, sendRemote, type Provider, type Remote } from './mobile-pay';
 
 const G = schema.vikundiGroups;
@@ -39,6 +44,10 @@ export const LEADER_ROLES = ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const;
 export const VK_CATEGORIES = { MSIBA: 'Msiba', UGONJWA: 'Ugonjwa / matibabu', DHARURA: 'Dharura / janga', MAENDELEO: 'Maendeleo', SHEREHE: 'Sherehe', MENGINEYO: 'Mengineyo' } as const;
 export type VkType = keyof typeof VK_TYPES;
 export type VkRole = keyof typeof VK_ROLES;
+/** Idadi ya viongozi wanaotakiwa kuidhinisha matumizi (wote watatu) */
+export const VK_APPROVALS = LEADER_ROLES.length;
+/** Kichwa cha SMS za kikundi: jina la kikundi (zinatumwa kwa sender ID ya COOPLINK) */
+export const vkHead = (name: string) => `${name.trim().slice(0, 40)} (CoopLink Vikundi)`;
 export const isLeader = (role: string) => (LEADER_ROLES as readonly string[]).includes(role);
 
 export const local = (p?: string | null) => (p && /^255[67]\d{8}$/.test(p) ? '0' + p.slice(3) : p ?? '');
@@ -91,12 +100,12 @@ export async function memberTotals(tx: DbOrTx, groupId: string) {
 // ---------------------------------------------------------------------
 //  Kuongeza mwanachama (Owner au kiongozi)
 // ---------------------------------------------------------------------
-export async function addMember(tx: DbOrTx, o: { groupId: string; name: string; phone: string; role: VkRole; byUserId?: string; byMemberId?: string }) {
+export async function addMember(tx: DbOrTx, o: { groupId: string; name: string; phone: string; role: VkRole; byUserId?: string; byMemberId?: string; verified?: boolean }) {
   const g = await tx.query.vikundiGroups.findFirst({ where: eq(G.id, o.groupId) });
   if (!g) throw notFound('Kikundi');
   if (g.status !== 'ACTIVE') throw badRequest('Kikundi kimesimamishwa');
   const name = o.name.trim().replace(/\s+/g, ' ');
-  if (name.split(' ').length < 2) throw badRequest('Weka jina kamili (jina la kwanza na la mwisho) — mtoa huduma wa malipo analihitaji');
+  if (!o.verified && name.split(' ').length < 2) throw badRequest('Weka jina kamili (jina la kwanza na la mwisho)');
   let person = await tx.query.vikundiPeople.findFirst({ where: eq(PE.phone, o.phone) });
   let pin: string | null = null;
   if (!person) {
@@ -124,13 +133,26 @@ export async function addMember(tx: DbOrTx, o: { groupId: string; name: string; 
 }
 
 /**
+ * Jina la mwanachama kutoka usajili wa mobile money wa namba yake (Abliner Name Lookup).
+ * Namba isiyosajiliwa -> kosa. Huduma ikiwa imezimwa/haipatikani: jina lililoandikwa linakubaliwa (ili kazi isisimame).
+ */
+export async function vkName(phone: string, typed?: string | null, label = 'Namba') {
+  const r = await resolvePhoneName(phone);
+  if (r.status === 'FOUND') return { name: r.name, verified: true };
+  if (r.status === 'NOT_FOUND') throw badRequest(`${label} ${local(r.phone)} haijasajiliwa kwenye mobile money, kwa hiyo jina haliwezi kupatikana. Hakikisha namba ni sahihi.`);
+  if (typed?.trim()) return { name: typed.trim().replace(/\s+/g, ' '), verified: false };
+  if (r.status === 'UNAVAILABLE') throw new AppError(503, 'NAME_LOOKUP_UNAVAILABLE', 'Huduma ya majina haipatikani kwa sasa. Andika jina kamili au jaribu tena baada ya muda mfupi.');
+  throw badRequest(`Weka jina kamili la mwenye ${label.toLowerCase()} ${local(phone)}`);
+}
+
+/**
  * SMS ya kukaribishwa (BAADA ya muamala kukamilika): jinsi ya kuingia, PIN (kwa mtu mpya tu) na ada ya usajili.
  * Inatumwa moja kwa moja (sendNow) ili PIN isikae kwenye foleni; kumbukumbu inaandika "****" badala ya PIN.
  * SMS ikishindwa/imezimwa, PIN inarudishwa ili aliyesajili ampe mhusika mara moja (lazima aibadilishe akiingia).
  */
 export async function sendWelcome(r: { member: { id: string; memberNo: string }; person: { phone: string; name: string }; pin: string | null; group: { name: string; joinFee: string } }) {
-  const head = `COOPLINK VIKUNDI: Karibu ${r.person.name.split(' ')[0]}, umeongezwa kwenye kikundi "${r.group.name}" (${r.member.memberNo}). Ingia cooplink.site/vikundi kwa simu ${local(r.person.phone)}`;
-  const tail = `Lipa ada ya usajili ${tsh(r.group.joinFee)} ili uanze kuchangia.`;
+  const head = `${vkHead(r.group.name)}: Karibu ${r.person.name.split(' ')[0]}, umesajiliwa kuwa mwanachama wa ${r.group.name}, namba ${r.member.memberNo}. Ingia cooplink.site/vikundi kwa simu ${local(r.person.phone)}`;
+  const tail = `Lipa ada ya usajili ${tsh(r.group.joinFee)} mara moja ili uanze kuchangia.`;
   const text = `${head}${r.pin ? ` na PIN ${r.pin}` : ' na PIN yako'}. ${tail}`;
   const d = await sendNow({ kind: 'VIKUNDI_ACCESS', phone: r.person.phone, text, logText: r.pin ? text.replace(` PIN ${r.pin}`, ' PIN ****') : text, referenceType: 'VikundiMember', referenceId: r.member.id });
   return { status: d.status, pin: d.status === 'SENT' ? null : r.pin };
@@ -176,7 +198,7 @@ export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_F
   if (last && OPEN.includes(last.status) && !last.abandonedAt && Date.now() - last.createdAt.getTime() < STALE_MS) {
     throw conflict(`Ombi la malipo la ${tsh(last.amount)} kwenda ${local(last.phone)} bado linasubiri. Thibitisha kwa PIN ya simu, au ghairi ombi kisha ujaribu tena.`);
   }
-  const order = await providerOrder(last ?? null);
+  const order = await providerOrder(last ?? null, 'ABLINER');
   if (!order.length) throw badRequest('Malipo kwa simu hayapatikani kwa sasa');
   const payer = { phone: o.phone, name: person.name, email: `vikundi+${m.memberNo.toLowerCase()}@cooplink.site` };
   const desc = `COOPLINK VIKUNDI ${o.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'} - ${g.name} (${m.memberNo})`;
@@ -230,11 +252,11 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
       after: { groupId: g.id, memberNo: m.memberNo, amount, receiptNo, provider: cur.provider, reference: u.reference } });
     const first = person.name.split(' ')[0];
     if (cur.kind === 'JOIN_FEE') {
-      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, `COOPLINK VIKUNDI: ${first}, ada yako ya usajili ${tsh(amount)} imepokelewa (risiti ${receiptNo}). Sasa wewe ni mwanachama hai wa "${g.name}". Karibu!`, u.id);
+      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, `${vkHead(g.name)}: ${first}, ada yako ya usajili ${tsh(amount)} imepokelewa (risiti ${receiptNo}). Sasa wewe ni mwanachama hai wa ${g.name}, namba ${m.memberNo}. Karibu!`, u.id);
     } else {
       const bal = await groupBalance(tx, g.id);
       const mine = (await tx.execute<{ t: string }>(sql`select coalesce(sum(amount),0)::text as t from vikundi_payments where member_id = ${m.id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows[0].t;
-      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, `COOPLINK VIKUNDI: ${first}, mchango wako ${tsh(amount)} kwa "${g.name}" umepokelewa (risiti ${receiptNo}). Jumla ya michango yako: ${tsh(mine)}. Salio la kikundi: ${tsh(bal.balance)}.`, u.id);
+      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, `${vkHead(g.name)}: ${first}, mchango wako ${tsh(amount)} umepokelewa (risiti ${receiptNo}). Jumla ya michango yako: ${tsh(mine)}. Salio la kikundi: ${tsh(bal.balance)}.`, u.id);
     }
     return u;
   });
@@ -290,15 +312,32 @@ export async function activePhones(tx: DbOrTx, groupId: string) {
   return (await tx.execute<{ phone: string }>(sql`select p.phone from vikundi_members m join vikundi_people p on p.id = m.person_id where m.group_id = ${groupId} and m.status = 'ACTIVE'`)).rows.map((r) => r.phone);
 }
 
+const catOf = (c: string) => VK_CATEGORIES[c as keyof typeof VK_CATEGORIES] ?? c;
+/** Ombi jipya: viongozi wanaotakiwa kuidhinisha wanajulishwa */
 export async function smsExpenseRequested(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, byName: string) {
   const others = (await leadersOf(tx, g.id)).filter((l) => l.id !== e.requestedByMemberId).map((l) => l.phone);
-  if (others.length) await smsVk(tx, 'VIKUNDI_EXPENSE', others, `COOPLINK VIKUNDI "${g.name}": ${byName} ameomba ${tsh(e.amount)} (${VK_CATEGORIES[e.category as keyof typeof VK_CATEGORIES] ?? e.category}) kwa ${e.beneficiaryName}. Ingia cooplink.site/vikundi kuidhinisha au kukataa (${e.expenseNo}).`, e.id);
+  if (others.length) await smsVk(tx, 'VIKUNDI_EXPENSE', others, `${vkHead(g.name)}: ${byName} ameomba ${tsh(e.amount)} (${catOf(e.category)}) kwa ${e.beneficiaryName}. Inahitaji idhini ya viongozi wote ${VK_APPROVALS}. Ingia cooplink.site/vikundi kuidhinisha au kukataa (${e.expenseNo}).`, e.id);
 }
+/** Viongozi watatu wameidhinisha: wanachama wote wanajulishwa */
 export async function smsExpenseApproved(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect) {
-  const ls = (await leadersOf(tx, g.id)).map((l) => l.phone);
-  await smsVk(tx, 'VIKUNDI_EXPENSE', ls, `COOPLINK VIKUNDI "${g.name}": Ombi ${e.expenseNo} la ${tsh(e.amount)} kwa ${e.beneficiaryName} limeidhinishwa. CoopLink itatuma fedha kwa ${local(e.payoutPhone)} na kuwajulisha.`, e.id);
+  const names = ((e.decisions as { name: string; decision: string }[]) ?? []).filter((d) => d.decision === 'APPROVE').map((d) => d.name.split(' ')[0]).join(', ');
+  await smsVk(tx, 'VIKUNDI_EXPENSE', await activePhones(tx, g.id), `${vkHead(g.name)}: Ombi ${e.expenseNo} la ${tsh(e.amount)} (${catOf(e.category)}) kwa ${e.beneficiaryName} limeidhinishwa na viongozi (${names}). CoopLink itatuma fedha na kuwajulisha.`, e.id);
 }
+/** Kiongozi amekataa: viongozi wanajulishwa */
+export async function smsExpenseRejected(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, byName: string) {
+  await smsVk(tx, 'VIKUNDI_EXPENSE', (await leadersOf(tx, g.id)).map((l) => l.phone), `${vkHead(g.name)}: Ombi ${e.expenseNo} la ${tsh(e.amount)} kwa ${e.beneficiaryName} limekataliwa na ${byName}. Fedha hazitatolewa.`, e.id);
+}
+/** Fedha zimetolewa: wanachama wote wanajulishwa pamoja na salio jipya */
 export async function smsExpensePaid(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect) {
   const bal = await groupBalance(tx, g.id);
-  await smsVk(tx, 'VIKUNDI_EXPENSE', await activePhones(tx, g.id), `COOPLINK VIKUNDI "${g.name}": ${tsh(e.amount)} zimetolewa kwa ${e.beneficiaryName} (${VK_CATEGORIES[e.category as keyof typeof VK_CATEGORIES] ?? e.category}), kumb. ${e.paidRef}. Salio la kikundi sasa: ${tsh(bal.balance)}.`, e.id);
+  await smsVk(tx, 'VIKUNDI_EXPENSE', await activePhones(tx, g.id), `${vkHead(g.name)}: ${tsh(e.amount)} zimetolewa kwa ${e.beneficiaryName} (${catOf(e.category)}), kumb. ${e.paidRef}. Salio la kikundi sasa: ${tsh(bal.balance)}.`, e.id);
+}
+
+/** Takwimu za mwanachama mmoja: mwezi huu (saa za Afrika Mashariki) na jumla tangu ajiunge */
+export async function myStats(tx: DbOrTx, memberId: string) {
+  const [r] = (await tx.execute<{ month: string; total: string; count: number }>(sql`
+    select coalesce(sum(amount) filter (where date_trunc('month', paid_at at time zone 'Africa/Dar_es_Salaam') = date_trunc('month', now() at time zone 'Africa/Dar_es_Salaam')), 0)::text as month,
+      coalesce(sum(amount), 0)::text as total, count(*)::int as count
+    from vikundi_payments where member_id = ${memberId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows;
+  return { month: fmt2(r.month), total: fmt2(r.total), count: r.count };
 }

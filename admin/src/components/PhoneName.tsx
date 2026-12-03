@@ -8,7 +8,7 @@ import { api } from '../lib/api';
 import { TextField } from './ui';
 
 export interface NameParts { firstName: string; middleName: string | null; lastName: string }
-interface LookupRes { enabled: boolean; status: 'FOUND' | 'NOT_FOUND' | 'UNAVAILABLE' | 'DISABLED' | 'INVALID'; phone: string; name?: string; network?: string | null; firstName?: string; middleName?: string | null; lastName?: string }
+export interface LookupRes { enabled: boolean; status: 'FOUND' | 'NOT_FOUND' | 'UNAVAILABLE' | 'DISABLED' | 'INVALID'; phone: string; name?: string; network?: string | null; firstName?: string; middleName?: string | null; lastName?: string }
 export type NameState = 'empty' | 'typing' | 'loading' | 'found' | 'not_found' | 'manual';
 
 const cache = new Map<string, LookupRes>();
@@ -21,7 +21,7 @@ export function localPhone(v: string) {
 }
 
 /** Hali ya jina kwa namba hii. */
-export function usePhoneName(phone: string) {
+export function usePhoneName(phone: string, lookup?: (phone: string) => Promise<LookupRes>) {
   const p = localPhone(phone ?? '');
   const [res, setRes] = useState<LookupRes | null>(p ? cache.get(p) ?? null : null);
   const [loading, setLoading] = useState(false);
@@ -33,7 +33,7 @@ export function usePhoneName(phone: string) {
     setLoading(true); setRes(null);
     const t = setTimeout(async () => {
       try {
-        const r = await api<LookupRes>('/lookup/name', { query: { phone: p } });
+        const r = lookup ? await lookup(p) : await api<LookupRes>('/lookup/name', { query: { phone: p } });
         if (r.status === 'FOUND' || r.status === 'NOT_FOUND') cache.set(p, r);
         if (live) setRes(r);
       } catch {
@@ -64,11 +64,13 @@ export function NameNote({ state, emptyHint }: { state: NameState; network?: str
  * Sehemu mbili: namba ya simu + jina (linajitokeza lenyewe).
  * `onName` inaitwa jina likipatikana; mzazi anahifadhi jina kwenye fomu yake.
  */
-export function PhoneNameFields({ phoneLabel = 'Namba ya simu *', nameLabel = 'Jina kamili', phone, onPhone, name, onName, phoneHelp, emptyHint = 'Jina litajitokeza lenyewe ukiweka namba ya simu', optionalPhone = false, autoFocus }: {
+export function PhoneNameFields({ phoneLabel = 'Namba ya simu *', nameLabel = 'Jina kamili', phone, onPhone, name, onName, phoneHelp, emptyHint = 'Jina litajitokeza lenyewe ukiweka namba ya simu', optionalPhone = false, autoFocus, lookup }: {
   phoneLabel?: string; nameLabel?: string; phone: string; onPhone: (v: string) => void; name: string; onName: (v: string, parts: NameParts | null) => void;
   phoneHelp?: string; emptyHint?: string; optionalPhone?: boolean; autoFocus?: boolean;
+  /** njia nyingine ya kutafuta jina (mf. portal ya vikundi yenye token yake) */
+  lookup?: (phone: string) => Promise<LookupRes>;
 }) {
-  const r = usePhoneName(phone);
+  const r = usePhoneName(phone, lookup);
   useEffect(() => {
     if (r.state === 'found' && r.name !== name) onName(r.name, r.parts);
     else if ((r.state === 'not_found' || r.state === 'typing') && name) onName('', null);

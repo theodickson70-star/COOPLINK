@@ -9,6 +9,10 @@ import { LogoMark, Wordmark } from '../components/Logo';
 import { Alert, Button, Loading } from '../components/ui';
 import { date, dateTime, tsh } from '../lib/format';
 import { LegalLinks } from '../components/LegalLinks';
+import { PhoneNameFields, type LookupRes } from '../components/PhoneName';
+
+const MONTHS = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
+const vkLookup = (phone: string) => vapi<LookupRes>(`/lookup-name?phone=${encodeURIComponent(phone)}`);
 
 const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
 const KEY = 'cl_vikundi_token';
@@ -158,7 +162,9 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   if (!d) return <Loading />;
   const g = d.group, b = d.balance, mine = d.me;
   const pendingMine = d.expenses.filter((x: Row) => x.status === 'PENDING_APPROVAL' && mine.leader && x.requestedByMemberId !== mine.memberId && !(x.decisions as Row[]).some((dd) => dd.memberId === mine.memberId));
-  const myTotal = d.members.find((x: Row) => x.id === mine.memberId)?.total ?? '0';
+  const st = d.myStats as { month: string; total: string; count: number };
+  const now = new Date();
+  const freq = g.contributionAmount ? `Kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' ';
   const done = (msg: string) => { setOk(msg); setView('home'); load(); onReload(); };
   if (view === 'pin') return <ChangePin onDone={() => done('PIN imebadilishwa')} onCancel={() => setView('home')} />;
   if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} onClose={() => setView('home')} onDone={(m) => done(m)} />;
@@ -183,12 +189,12 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
       ) : (
         <>
           <div className="fp-balance credit">
-            <span>Salio la kikundi</span><strong>{tsh(b.balance)}</strong>
-            <small>Michango yote {tsh(b.collected)} · Msaada uliotolewa {tsh(b.paid)}{Number(b.reserved) > 0 ? ` · ${tsh(b.reserved)} zimeidhinishwa` : ''}</small>
+            <span>Jumla ya fedha za kikundi</span><strong>{tsh(b.balance)}</strong>
+            <small>Michango yote {tsh(b.collected)} · Msaada uliotolewa {tsh(b.paid)}{Number(b.reserved) > 0 ? ` · ${tsh(b.reserved)} zimeidhinishwa` : ''} · Wanachama {d.members.filter((x: Row) => x.status === 'ACTIVE').length}</small>
           </div>
           <div className="fp-kpis">
-            <div><span>Michango yangu</span><strong>{tsh(myTotal)}</strong><small>{g.contributionAmount ? `Mchango wa kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' '}</small></div>
-            <div><span>Wanachama</span><strong>{d.members.filter((x: Row) => x.status === 'ACTIVE').length}</strong><small>Wachangiaji {b.contributors}</small></div>
+            <div><span>Mchango wangu {MONTHS[now.getMonth()]} {now.getFullYear()}</span><strong>{tsh(st.month)}</strong><small>{freq}</small></div>
+            <div><span>Jumla yangu tangu nijiunge</span><strong>{tsh(st.total)}</strong><small>{mine.joinedAt ? `Tangu ${date(mine.joinedAt)}` : ''}{st.count ? ` · mara ${st.count}` : ''}</small></div>
           </div>
           <div className="vk-actions">
             <Button onClick={() => { setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
@@ -247,7 +253,7 @@ function Expenses({ rows, mine, onChange }: { rows: Row[]; mine: Row; onChange: 
           <header><strong>{tsh(x.amount)} · {x.beneficiaryName}</strong><span className={`vk-st vk-${XST[x.status]?.[0]}`}>{XST[x.status]?.[1] ?? x.status}</span></header>
           <p>{x.reason}</p>
           <p className="muted">{x.expenseNo} · aliyeomba {x.requestedBy} · {date(x.createdAt)}{x.paidRef ? ` · kumb. ${x.paidRef}` : ''}</p>
-          {(x.decisions as Row[]).length > 0 && <p className="muted">{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name}`).join(' · ')}</p>}
+          {(x.decisions as Row[]).length > 0 && <p className="muted">{x.status === 'PENDING_APPROVAL' ? `Idhini ${(x.decisions as Row[]).filter((d) => d.decision === 'APPROVE').length}/3: ` : ''}{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name} (${ROLES[d.role] ?? d.role})`).join(' · ')}</p>}
           {canDecide && (open === x.id ? <Decide id={x.id} onDone={(m) => { setOpen(null); onChange(m); }} onCancel={() => setOpen(null)} />
             : <Button size="sm" onClick={() => setOpen(x.id)}>Amua ombi hili</Button>)}
           {x.status === 'PENDING_APPROVAL' && x.requestedByMemberId === mine.memberId &&
@@ -264,7 +270,7 @@ function Decide({ id, onDone, onCancel }: { id: string; onDone: (m: string) => v
   const go = async (decision: 'APPROVE' | 'REJECT') => {
     setBusy(true); setErr(null);
     try { const r = await vapi<{ expense: Row }>(`/expenses/${id}/decide`, { method: 'POST', body: { decision, pin, note: note || undefined } });
-      onDone(r.expense.status === 'APPROVED' ? 'Umeidhinisha — CoopLink itatuma fedha na wanachama watajulishwa' : r.expense.status === 'REJECTED' ? 'Ombi limekataliwa' : 'Uamuzi wako umehifadhiwa'); }
+      onDone(r.expense.status === 'APPROVED' ? 'Viongozi wote watatu wameidhinisha — CoopLink itatuma fedha na wanachama wote wanajulishwa kwa SMS' : r.expense.status === 'REJECTED' ? 'Ombi limekataliwa' : 'Idhini yako imehifadhiwa — inasubiri kiongozi aliyebaki'); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
@@ -338,18 +344,17 @@ function AddMember({ gid, onClose, onDone }: { gid: string; onClose: () => void;
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
-    try { const r = await vapi<{ member: Row; delivery: { pin: string | null } }>(`/groups/${gid}/members`, { method: 'POST', body: { name, phone } });
+    try { const r = await vapi<{ member: Row; delivery: { pin: string | null } }>(`/groups/${gid}/members`, { method: 'POST', body: { name: name || undefined, phone } });
       onDone(r.delivery.pin ? `${name} ameongezwa (${r.member.memberNo}). SMS haikufika — mpe PIN ${r.delivery.pin}; ataibadilisha akiingia.` : `${name} ameongezwa (${r.member.memberNo}) na kutumiwa PIN kwa SMS.`); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
     <form className="card fp-card fp-login" onSubmit={submit}>
       <h1>Ongeza mwanachama</h1>
-      <p className="muted">Atapata SMS yenye PIN ya kuingia, kisha atalipa ada ya usajili mwenyewe kwa simu yake.</p>
-      <div className="field"><label htmlFor="vk-n">Jina kamili</label><input id="vk-n" className="input fp-big" value={name} onChange={(e) => setName(e.target.value)} placeholder="Jina la kwanza na la mwisho" required /></div>
-      <div className="field"><label htmlFor="vk-p">Simu</label><input id="vk-p" className="input fp-big" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="07XXXXXXXX" required /></div>
+      <p className="muted">Weka namba ya simu — jina lake linajitokeza lenyewe kutoka usajili wa mobile money. Atapata SMS ya uanachama na PIN ya kuingia, kisha atalipa ada ya usajili kwa simu yake.</p>
+      <PhoneNameFields phoneLabel="Namba ya simu ya mwanachama" phone={phone} onPhone={setPhone} name={name} onName={(v) => setName(v)} lookup={vkLookup} autoFocus />
       <Alert>{err}</Alert>
-      <Button type="submit" busy={busy}>Ongeza</Button>
+      <Button type="submit" busy={busy} disabled={!phone.trim() || !name.trim()}>Ongeza</Button>
       <Button type="button" variant="ghost" onClick={onClose}>Ghairi</Button>
     </form>
   );
@@ -357,19 +362,19 @@ function AddMember({ gid, onClose, onDone }: { gid: string; onClose: () => void;
 
 const CATS: [string, string][] = [['MSIBA', 'Msiba'], ['UGONJWA', 'Ugonjwa / matibabu'], ['DHARURA', 'Dharura / janga'], ['MAENDELEO', 'Maendeleo'], ['SHEREHE', 'Sherehe'], ['MENGINEYO', 'Mengineyo']];
 function RequestHelp({ g, members, available, onClose, onDone }: { g: Row; members: Row[]; available: string; onClose: () => void; onDone: (m: string) => void }) {
-  const [f, setF] = useState({ category: 'MSIBA', beneficiaryMemberId: '', beneficiaryName: '', payoutPhone: '', amount: '', reason: '' });
+  const [f, setF] = useState({ category: 'MSIBA', beneficiaryMemberId: '', beneficiaryName: '', payoutPhone: '', amount: '', reason: '', pin: '' });
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
   const pickMember = (mid: string) => { const m = members.find((x) => x.id === mid); setF({ ...f, beneficiaryMemberId: mid, beneficiaryName: m?.name ?? f.beneficiaryName, payoutPhone: m?.phone && !m.phone.includes('•') ? m.phone : f.payoutPhone }); };
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
     try { await vapi(`/groups/${g.id}/expenses`, { method: 'POST', body: { ...f, beneficiaryMemberId: f.beneficiaryMemberId || undefined, amount: Number(f.amount) } });
-      onDone('Ombi limetumwa kwa viongozi wenzako kuidhinisha'); }
+      onDone('Ombi limetumwa — viongozi wenzako wawili wanatakiwa kuidhinisha'); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
     <form className="card fp-card fp-login" onSubmit={submit}>
       <h1>Omba msaada / matumizi</h1>
-      <p className="muted">Salio linalopatikana: <b>{tsh(available)}</b>. Ombi linahitaji idhini ya {g.approvalsRequired > 1 ? `viongozi ${g.approvalsRequired}` : 'kiongozi mmoja'} zaidi yako.</p>
+      <p className="muted">Salio linalopatikana: <b>{tsh(available)}</b>. Fedha zinatolewa tu <b>viongozi wote watatu</b> (Mwenyekiti, Katibu na Mweka hazina) wakiidhinisha. Wewe unathibitisha ombi kwa PIN yako.</p>
       <div className="field"><label htmlFor="vk-c">Aina</label><select id="vk-c" className="select" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
       <div className="field"><label htmlFor="vk-m">Mnufaika ni mwanachama?</label><select id="vk-m" className="select" value={f.beneficiaryMemberId} onChange={(e) => pickMember(e.target.value)}>
         <option value="">— Hapana / mtu mwingine —</option>{members.filter((m) => m.status === 'ACTIVE').map((m) => <option key={m.id} value={m.id}>{m.name} ({m.memberNo})</option>)}</select></div>
@@ -377,8 +382,9 @@ function RequestHelp({ g, members, available, onClose, onDone }: { g: Row; membe
       <div className="field"><label htmlFor="vk-pp">Simu itakayopokea fedha</label><input id="vk-pp" className="input" inputMode="tel" value={f.payoutPhone} onChange={(e) => setF({ ...f, payoutPhone: e.target.value })} placeholder="07XXXXXXXX" required /></div>
       <div className="field"><label htmlFor="vk-a">Kiasi (TSh)</label><input id="vk-a" className="input fp-big" inputMode="numeric" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value.replace(/\D/g, '') })} required /></div>
       <div className="field"><label htmlFor="vk-r">Sababu</label><textarea id="vk-r" className="textarea" rows={3} value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="mf. Msiba wa baba yake Rehema, mazishi tarehe 12" required /></div>
+      <div className="field"><label htmlFor="vk-rp">PIN yako (kuthibitisha ombi)</label><input id="vk-rp" className="input fp-pin" type="password" inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} required /></div>
       <Alert>{err}</Alert>
-      <Button type="submit" busy={busy} disabled={!f.amount || Number(f.amount) > Number(available)}>Tuma ombi</Button>
+      <Button type="submit" busy={busy} disabled={!f.amount || Number(f.amount) > Number(available) || f.pin.length < 4}>Tuma ombi</Button>
       <Button type="button" variant="ghost" onClick={onClose}>Ghairi</Button>
     </form>
   );

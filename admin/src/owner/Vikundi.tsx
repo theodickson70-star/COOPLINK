@@ -13,6 +13,8 @@ import { date, dateTime } from '../lib/format';
 import { Alert, Badge, Button, Empty, Loading, Modal, PageHead, SelectField, Stat, TextField } from '../components/ui';
 import { money, Section, Tabs } from '../components/owner-ui';
 import { LocationFields } from '../components/LocationPicker';
+import { PhoneNameFields } from '../components/PhoneName';
+const LEADERS = ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const;
 
 type Row = Record<string, any>;
 const TYPES: Record<string, string> = {
@@ -78,16 +80,14 @@ export function OwnerVikundi() {
 }
 
 function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: () => void; onDone: (m: string) => void }) {
-  const [f, setF] = useState({ name: '', type: 'FAMILIA', district: '', region: '', description: '', contributionAmount: '', contributionFrequency: 'MONTHLY', approvalsRequired: '1' });
+  const [f, setF] = useState({ name: '', type: 'FAMILIA', district: '', region: '', description: '', contributionAmount: '', contributionFrequency: 'MONTHLY' });
   const [L, setL] = useState({ MWENYEKITI: { name: '', phone: '' }, KATIBU: { name: '', phone: '' }, MWEKA_HAZINA: { name: '', phone: '' } });
   const [pins, setPins] = useState<{ role: string; phone: string; pin: string }[] | null>(null);
   const act = useAction();
-  const setLeader = (r: keyof typeof L, k: 'name' | 'phone') => (v: string) => setL({ ...L, [r]: { ...L[r], [k]: v } });
+  const setLeader = (r: keyof typeof L, k: 'name' | 'phone') => (v: string) => setL((s) => ({ ...s, [r]: { ...s[r], [k]: v } }));
   const save = async () => {
-    const leaders: Row = { MWENYEKITI: L.MWENYEKITI, MWEKA_HAZINA: L.MWEKA_HAZINA };
-    if (L.KATIBU.name.trim() || L.KATIBU.phone.trim()) leaders.KATIBU = L.KATIBU;
     const r = await act.run(() => api<{ group: Row; delivery: { role: string; phone: string; status: string; pin: string | null }[] }>('/owner/vikundi', { method: 'POST', body: {
-      ...f, contributionAmount: f.contributionAmount ? Number(f.contributionAmount) : undefined, approvalsRequired: Number(f.approvalsRequired), leaders } }));
+      ...f, contributionAmount: f.contributionAmount ? Number(f.contributionAmount) : undefined, leaders: L } }));
     if (!r) return;
     const failed = r.delivery.filter((x) => x.pin);
     if (failed.length) setPins(failed.map((x) => ({ role: x.role, phone: x.phone, pin: x.pin! })));
@@ -101,7 +101,7 @@ function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: (
   );
   return (
     <Modal open size="lg" title="Fungua kikundi kipya" onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} onClick={save} disabled={!f.name.trim() || !L.MWENYEKITI.phone || !L.MWEKA_HAZINA.phone}>Fungua kikundi</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} onClick={save} disabled={!f.name.trim() || LEADERS.some((r) => !L[r].phone.trim() || !L[r].name.trim())}>Fungua kikundi</Button></>}>
       <Alert>{act.error}</Alert>
       <div className="form-grid">
         <TextField label="Jina la kikundi *" value={f.name} onChange={(v) => setF({ ...f, name: v })} placeholder="mf. Familia ya Mzee Juma" />
@@ -109,17 +109,14 @@ function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: (
         <LocationFields levels={2} value={{ region: f.region, district: f.district }} onChange={(v) => setF((s) => ({ ...s, region: v.region, district: v.district }))} />
         <TextField label="Mchango wa kawaida (TSh, si lazima)" type="number" min={0} value={f.contributionAmount} onChange={(v) => setF({ ...f, contributionAmount: v })} />
         <SelectField label="Mara ngapi" value={f.contributionFrequency} onChange={(v) => setF({ ...f, contributionFrequency: v })} options={[{ value: 'MONTHLY', label: 'Kila mwezi' }, { value: 'WEEKLY', label: 'Kila wiki' }, { value: 'ANY', label: 'Wakati wowote' }]} />
-        <SelectField label="Idhini ya matumizi" value={f.approvalsRequired} onChange={(v) => setF({ ...f, approvalsRequired: v })}
-          options={[{ value: '1', label: 'Kiongozi 1 zaidi ya aliyeomba (watu 2)' }, { value: '2', label: 'Viongozi 2 zaidi ya aliyeomba (watu 3)' }]} />
       </div>
-      <div className="form-section">Viongozi (jina kamili + simu)</div>
-      {(['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const).map((r) => (
+      <div className="form-section">Viongozi watatu (weka namba ya simu — jina linajitokeza lenyewe)</div>
+      {LEADERS.map((r) => (
         <div className="form-grid" key={r}>
-          <TextField label={`${ROLES[r]}${r === 'KATIBU' ? ' (si lazima)' : ' *'}`} value={L[r].name} onChange={setLeader(r, 'name')} placeholder="Jina la kwanza na la mwisho" />
-          <TextField label="Simu" value={L[r].phone} onChange={setLeader(r, 'phone')} placeholder="07XXXXXXXX" inputMode="tel" />
+          <PhoneNameFields phoneLabel={`Simu ya ${ROLES[r]} *`} nameLabel={`Jina la ${ROLES[r]}`} phone={L[r].phone} onPhone={setLeader(r, 'phone')} name={L[r].name} onName={(v) => setLeader(r, 'name')(v)} emptyHint="" />
         </div>
       ))}
-      <p className="muted" style={{ fontSize: 13 }}>Kila kiongozi atapata PIN kwa SMS na ataingia <strong>cooplink.site/vikundi</strong>. Kila mwanachama (viongozi pia) analipa ada ya usajili ya <strong>{money(joinFee)}</strong> mara moja kwa simu ili uanachama wake uwe hai.</p>
+      <p className="muted" style={{ fontSize: 13 }}>Fedha za kikundi zinatolewa <strong>TU viongozi wote watatu wakiidhinisha</strong> kwa PIN zao. Kila kiongozi atapata PIN kwa SMS na ataingia <strong>cooplink.site/vikundi</strong>. Kila mwanachama (viongozi pia) analipa ada ya usajili ya <strong>{money(joinFee)}</strong> mara moja kwa simu ili uanachama wake uwe hai.</p>
     </Modal>
   );
 }
@@ -272,8 +269,7 @@ function AddMember({ groupId, onClose, onDone }: { groupId: string; onClose: () 
         if (r) onDone(r.delivery.pin ? `${r.member.memberNo} ameongezwa. SMS haikufika — mpe PIN ${r.delivery.pin} (ataibadilisha akiingia).` : `${r.member.memberNo} ameongezwa na kutumiwa PIN kwa SMS.`);
       }}>Ongeza</Button></>}>
       <Alert>{act.error}</Alert>
-      <TextField label="Jina kamili" value={f.name} onChange={(v) => setF({ ...f, name: v })} />
-      <TextField label="Simu" value={f.phone} onChange={(v) => setF({ ...f, phone: v })} inputMode="tel" placeholder="07XXXXXXXX" />
+      <PhoneNameFields phone={f.phone} onPhone={(v) => setF((s) => ({ ...s, phone: v }))} name={f.name} onName={(v) => setF((s) => ({ ...s, name: v }))} autoFocus />
       <SelectField label="Cheo" value={f.role} onChange={(v) => setF({ ...f, role: v })} options={Object.entries(ROLES).map(([value, label]) => ({ value, label }))} />
     </Modal>
   );

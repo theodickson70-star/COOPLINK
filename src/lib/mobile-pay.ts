@@ -47,9 +47,9 @@ export function buildRequest(provider: Provider, amount: string, payer: Payer, d
 }
 
 /** Mpangilio wa njia kwa mipangilio ya Owner. Njia iliyoshindwa yenyewe (au push isiyofika) ndani ya dakika 30 inawekwa mwisho. */
-export async function providerOrder(last?: { provider: string; status: string; lastError: string | null; statusDetail: string | null; abandonedAt: Date | null; createdAt: Date } | null): Promise<Provider[]> {
-  const c = await getSetting('fees');
-  let order: Provider[] = c.primaryProvider === 'ABLINER' ? ['ABLINER', 'TEEPAY'] : ['TEEPAY', 'ABLINER'];
+export async function providerOrder(last?: { provider: string; status: string; lastError: string | null; statusDetail: string | null; abandonedAt: Date | null; createdAt: Date } | null, primary?: Provider): Promise<Provider[]> {
+  const first = primary ?? ((await getSetting('fees')).primaryProvider === 'ABLINER' ? 'ABLINER' : 'TEEPAY');
+  let order: Provider[] = first === 'ABLINER' ? ['ABLINER', 'TEEPAY'] : ['TEEPAY', 'ABLINER'];
   order = order.filter(enabledOf);
   if (order.length > 1 && last && last.provider === order[0] && ((last.status === 'FAILED' && !!last.lastError && !last.statusDetail) || last.abandonedAt) && Date.now() - last.createdAt.getTime() < 30 * 60_000) order.reverse();
   return order;
