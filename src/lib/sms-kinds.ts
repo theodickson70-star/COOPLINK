@@ -31,6 +31,10 @@ export const SMS_KINDS = {
   GROUP_MEMBER_LEFT: { group: 'GROUP', label: 'Mwanachama amehama / ametoka kikundini', who: 'Aliyetoka + wanakikundi', urgent: false, desc: 'Mwanachama akiidhinishwa kutoka kwenye kikundi.' },
   GROUP_INPUT_TAKEN: { group: 'GROUP', label: 'Mwanakikundi amechukua pembejeo', who: 'Wanakikundi wengine', urgent: false, desc: 'Mwanakikundi akikabidhiwa pembejeo: alichochukua na deni la jumla la kikundi.' },
   GROUP_DEBT: { group: 'GROUP', label: 'Taarifa ya deni la kikundi', who: 'Wanakikundi wote', urgent: false, desc: 'Meneja / Mhasibu akibonyeza "Tuma deni kwa SMS": deni la kikundi na la kila mmoja.' },
+  // ---- COOPLINK VIKUNDI (v2.11) ----
+  VIKUNDI_ACCESS: { group: 'VIKUNDI', label: 'Kukaribishwa kikundini na PIN ya kuingia', who: 'Wanachama wa COOPLINK VIKUNDI', urgent: true, desc: 'Mwanachama akiongezwa kwenye kikundi (au akiomba PIN mpya): jinsi ya kuingia, PIN (kwa mtu mpya tu) na ada ya usajili. PIN haihifadhiwi kwenye kumbukumbu.' },
+  VIKUNDI_RECEIPT: { group: 'VIKUNDI', label: 'Risiti ya ada ya usajili / mchango', who: 'Mwanachama aliyelipa', urgent: true, desc: 'Malipo ya simu yakithibitishwa: kiasi, namba ya risiti, jumla ya michango yake na salio la kikundi.' },
+  VIKUNDI_EXPENSE: { group: 'VIKUNDI', label: 'Matumizi / msaada wa kikundi', who: 'Viongozi na wanachama wote', urgent: false, desc: 'Ombi jipya la matumizi (kwa viongozi), likiidhinishwa (kwa viongozi), na fedha zikitolewa (kwa wanachama wote, pamoja na salio jipya).' },
   // ---- Matangazo ----
   CHAMA_BROADCAST: { group: 'BROADCAST', label: 'Matangazo na taarifa za vikao (chama)', who: 'Wakulima (wote / kijiji / kikundi)', urgent: false, desc: 'Meneja anatuma tangazo au taarifa ya kikao kwa wakulima — kikomo cha SMS kwa mwezi kinawekwa na Owner.' },
   OVERSIGHT_NOTICE: { group: 'BROADCAST', label: 'Taarifa za Afisa Ushirika (ukaguzi, maagizo, zuio)', who: 'Meneja na Mhasibu wa chama', urgent: true, desc: 'Ripoti ya ukaguzi ikitolewa, hoja ikirudishwa, agizo jipya, au zuio la malipo likiwekwa/kuondolewa.' },
@@ -48,10 +52,10 @@ export type SmsKind = keyof typeof SMS_KINDS;
  *   STAFF  -> Sender ID ya CoopLink (COOPLINK): wafanyakazi wa CoopLink na watumishi wote wa vyama
  */
 export type SmsAudience = 'FARMER' | 'STAFF';
-const STAFF_KINDS: SmsKind[] = ['STOCK_ALERT', 'DAILY_SUMMARY', 'LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE'];
+const STAFF_KINDS: SmsKind[] = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_EXPENSE', 'STOCK_ALERT', 'DAILY_SUMMARY', 'LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE'];
 export const smsAudience = (kind: SmsKind | string | null | undefined): SmsAudience =>
   kind && STAFF_KINDS.includes(kind as SmsKind) ? 'STAFF' : kind && kind in SMS_KINDS ? 'FARMER' : 'STAFF';
-export const SMS_GROUPS: Record<string, string> = { OTP: 'OTP na usalama', FARMER: 'Taarifa kwa mkulima', GROUP: 'Vikundi', CHAMA: 'Taarifa kwa watumishi wa chama', BROADCAST: 'Matangazo na tahadhari' };
+export const SMS_GROUPS: Record<string, string> = { OTP: 'OTP na usalama', FARMER: 'Taarifa kwa mkulima', GROUP: 'Vikundi (dhamana ya chama)', VIKUNDI: 'COOPLINK VIKUNDI', CHAMA: 'Taarifa kwa watumishi wa chama', BROADCAST: 'Matangazo na tahadhari' };
 /** Zilizokuwa zikitumika kabla ya swichi hizi zinaanza zikiwa wazi; mpya zote zimefungwa mpaka Owner aziwashe. */
-export const SMS_EVENT_DEFAULTS = Object.fromEntries((Object.keys(SMS_KINDS) as SmsKind[]).map((k) => [k, ['SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'SYSTEM_ALERT', 'STAFF_CREDENTIALS', 'STAFF_ALERT', 'OVERSIGHT_NOTICE'].includes(k)])) as Record<SmsKind, boolean>;
+export const SMS_EVENT_DEFAULTS = Object.fromEntries((Object.keys(SMS_KINDS) as SmsKind[]).map((k) => [k, ['SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'SYSTEM_ALERT', 'STAFF_CREDENTIALS', 'STAFF_ALERT', 'OVERSIGHT_NOTICE', 'VIKUNDI_ACCESS'].includes(k)])) as Record<SmsKind, boolean>;
 

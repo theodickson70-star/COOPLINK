@@ -1,0 +1,385 @@
+// =====================================================================
+//  COOPLINK VIKUNDI (/vikundi) — portal ya wanachama na viongozi wa vikundi vya kusaidiana.
+//  Token yake ni tofauti (cl_vikundi_token) na inakubaliwa na /api/v1/vikundi tu.
+//  Mwanachama: anaona salio la kikundi, michango ya kila mmoja na matumizi yote; analipa ada na michango kwa simu.
+//  Kiongozi: anaongeza wanachama, anaomba msaada, anaidhinisha maombi ya viongozi wenzake (kwa PIN yake).
+// =====================================================================
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { LogoMark, Wordmark } from '../components/Logo';
+import { Alert, Button, Loading } from '../components/ui';
+import { date, dateTime, tsh } from '../lib/format';
+import { LegalLinks } from '../components/LegalLinks';
+
+const BASE = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') || '';
+const KEY = 'cl_vikundi_token';
+const getToken = () => { try { return localStorage.getItem(KEY); } catch { return null; } };
+const setToken = (t: string | null) => { try { if (t) localStorage.setItem(KEY, t); else localStorage.removeItem(KEY); } catch { /* */ } };
+class VkError extends Error { constructor(msg: string, public code: string, public status: number) { super(msg); } }
+async function vapi<T>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  const t = getToken(); if (t) headers.authorization = `Bearer ${t}`;
+  let res: Response;
+  try { res = await fetch(`${BASE}/api/v1/vikundi${path}`, { method: opts.method ?? 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined }); }
+  catch { throw new VkError('Hakuna mtandao. Angalia internet kisha jaribu tena.', 'NETWORK', 0); }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const e = (j as { error?: { message?: string; code?: string; details?: { message: string }[] } }).error;
+    throw new VkError(e?.details?.[0]?.message ?? e?.message ?? 'Hitilafu imetokea', e?.code ?? 'ERROR', res.status);
+  }
+  return j as T;
+}
+
+type Row = Record<string, any>;
+interface Me { person: { name: string; phone: string; mustChange: boolean }; groups: Row[]; types: Record<string, string>; roles: Record<string, string> }
+const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mwanachama' };
+const XST: Record<string, [string, string]> = {
+  PENDING_APPROVAL: ['wait', 'Inasubiri viongozi'], APPROVED: ['ok', 'Imeidhinishwa · CoopLink inatuma'], PAID: ['paid', 'Imetolewa'],
+  REJECTED: ['bad', 'Imekataliwa'], CANCELLED: ['muted', 'Imeondolewa'],
+};
+
+export function VikundiPortal() {
+  const [me, setMe] = useState<Me | null>(null);
+  const [state, setState] = useState<'loading' | 'login' | 'ready'>(getToken() ? 'loading' : 'login');
+  const [notice, setNotice] = useState<string | null>(null);
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const logout = useCallback((msg?: string) => { setToken(null); setMe(null); setGroupId(null); setNotice(msg ?? null); setState('login'); }, []);
+  const load = useCallback(async () => {
+    try {
+      const m = await vapi<Me>('/me'); setMe(m); setState('ready');
+      if (m.groups.length === 1) setGroupId(m.groups[0].id);
+    } catch (e) { const err = e as VkError; if (err.status === 401 || err.status === 403) logout(err.message); else { setNotice(err.message); setState('login'); } }
+  }, [logout]);
+  useEffect(() => { if (state === 'loading') load(); }, [state, load]);
+  useEffect(() => { document.title = 'COOPLINK VIKUNDI'; }, []);
+  return (
+    <div className="fp vk">
+      <header className="fp-top">
+        <div className="fp-brand"><LogoMark size={30} /><Wordmark size={18} /><span className="vk-tag">VIKUNDI</span></div>
+        <div className="fp-top-r">{me && <button type="button" className="fp-out" onClick={() => logout()}>Toka</button>}</div>
+      </header>
+      <main className="fp-main">
+        {state === 'loading' && <Loading />}
+        {state === 'login' && <Login notice={notice} onDone={() => { setNotice(null); setState('loading'); }} />}
+        {state === 'ready' && me && (me.person.mustChange ? <ChangePin forced onDone={load} />
+          : groupId ? <GroupHome id={groupId} me={me} onBack={me.groups.length > 1 ? () => setGroupId(null) : undefined} onExpired={logout} onReload={load} />
+          : <Groups me={me} onPick={setGroupId} />)}
+      </main>
+      <footer className="fp-foot"><LegalLinks /></footer>
+    </div>
+  );
+}
+
+function Login({ notice, onDone }: { notice: string | null; onDone: () => void }) {
+  const [phone, setPhone] = useState(''); const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const [forgot, setForgot] = useState(false); const [sent, setSent] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try {
+      if (forgot) { const r = await vapi<{ message: string }>('/forgot-pin', { method: 'POST', body: { phone } }); setSent(r.message); setForgot(false); }
+      else { const r = await vapi<{ token: string }>('/login', { method: 'POST', body: { phone, pin } }); setToken(r.token); onDone(); }
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form className="card fp-card fp-login" onSubmit={submit}>
+      <div className="vk-hero"><span>COOPLINK VIKUNDI</span><h1>{forgot ? 'Umesahau PIN?' : 'Ingia kwenye kikundi chako'}</h1>
+        <p className="muted">{forgot ? 'Weka namba yako ya simu. Kama imesajiliwa, utapata PIN mpya kwa SMS.' : 'Ona michango yako, salio la kikundi na matumizi yote — bila daftari.'}</p></div>
+      {notice && <Alert kind="warn">{notice}</Alert>}
+      {sent && <Alert kind="ok">{sent}</Alert>}
+      <div className="field"><label htmlFor="vk-phone">Namba ya simu</label>
+        <input id="vk-phone" className="input fp-big" inputMode="tel" autoComplete="tel" placeholder="07XXXXXXXX" value={phone} onChange={(e) => setPhone(e.target.value)} required /></div>
+      {!forgot && <div className="field"><label htmlFor="vk-pin">PIN</label>
+        <input id="vk-pin" className="input fp-big fp-pin" type="password" inputMode="numeric" autoComplete="current-password" maxLength={6} placeholder="••••"
+          value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} required /></div>}
+      <Alert>{err}</Alert>
+      <Button type="submit" busy={busy} disabled={phone.trim().length < 9 || (!forgot && pin.length < 4)}>{forgot ? 'Nitumie PIN mpya' : 'Ingia'}</Button>
+      <button type="button" className="vk-link" onClick={() => { setForgot(!forgot); setErr(null); }}>{forgot ? '← Rudi kuingia' : 'Nimesahau PIN'}</button>
+      <p className="fp-help">Huna akaunti? Kikundi kinafunguliwa na CoopLink; kisha kiongozi wa kikundi anakuongeza na unapata PIN kwa SMS.</p>
+    </form>
+  );
+}
+
+function ChangePin({ forced, onDone, onCancel }: { forced?: boolean; onDone: () => void; onCancel?: () => void }) {
+  const [cur, setCur] = useState(''); const [pin, setPin] = useState(''); const [pin2, setPin2] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const digits = (v: string) => v.replace(/\D/g, '').slice(0, 6);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null);
+    if (pin !== pin2) { setErr('PIN mpya hazifanani'); return; }
+    setBusy(true);
+    try { const r = await vapi<{ token: string }>('/change-pin', { method: 'POST', body: { currentPin: cur, newPin: pin } }); setToken(r.token); onDone(); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form className="card fp-card fp-login" onSubmit={submit}>
+      <h1>{forced ? 'Weka PIN yako mwenyewe' : 'Badilisha PIN'}</h1>
+      {forced && <p className="muted">PIN uliyotumiwa kwa SMS ni ya mara moja tu. Chagua PIN mpya ya tarakimu 4 hadi 6 ambayo wewe peke yako unaijua.</p>}
+      <div className="field"><label htmlFor="vk-cur">{forced ? 'PIN ya SMS' : 'PIN ya sasa'}</label>
+        <input id="vk-cur" className="input fp-big fp-pin" type="password" inputMode="numeric" value={cur} onChange={(e) => setCur(digits(e.target.value))} required /></div>
+      <div className="field"><label htmlFor="vk-new">PIN mpya</label>
+        <input id="vk-new" className="input fp-big fp-pin" type="password" inputMode="numeric" autoComplete="new-password" value={pin} onChange={(e) => setPin(digits(e.target.value))} required /></div>
+      <div className="field"><label htmlFor="vk-new2">Rudia PIN mpya</label>
+        <input id="vk-new2" className="input fp-big fp-pin" type="password" inputMode="numeric" autoComplete="new-password" value={pin2} onChange={(e) => setPin2(digits(e.target.value))} required /></div>
+      <p className="fp-help">Usitumie PIN rahisi kama 1111 au 1234, wala usimpe mtu PIN yako.</p>
+      <Alert>{err}</Alert>
+      <Button type="submit" busy={busy} disabled={cur.length < 4 || pin.length < 4 || pin2.length < 4}>Hifadhi PIN</Button>
+      {onCancel && <Button type="button" variant="ghost" onClick={onCancel}>Ghairi</Button>}
+    </form>
+  );
+}
+
+function Groups({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
+  return (
+    <div className="fp-home">
+      <section className="fp-hello"><small>COOPLINK VIKUNDI</small><h1>Habari, {me.person.name.split(' ')[0]}</h1><p className="muted">Chagua kikundi</p></section>
+      {me.groups.length === 0 ? <div className="card fp-card fp-empty">Huna kikundi kwa sasa.</div> : (
+        <div className="fp-cards">{me.groups.map((g) => (
+          <button type="button" key={g.id} className="card fp-item vk-pick" onClick={() => onPick(g.id)}>
+            <header><strong>{g.name}</strong><span className="muted">{ROLES[g.role]}</span></header>
+            <p className="muted">{me.types[g.type] ?? g.type} · {g.memberNo}{g.memberStatus === 'PENDING_FEE' ? ' · ada ya usajili haijalipwa' : ''}</p>
+          </button>
+        ))}</div>
+      )}
+    </div>
+  );
+}
+
+function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me; onBack?: () => void; onExpired: (m?: string) => void; onReload: () => void }) {
+  const [d, setD] = useState<Row | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin'>('home');
+  const [payKind, setPayKind] = useState<'JOIN_FEE' | 'CONTRIBUTION'>('CONTRIBUTION');
+  const [ok, setOk] = useState<string | null>(null);
+  const load = useCallback(() => {
+    vapi<Row>(`/groups/${id}`).then(setD).catch((e: VkError) => { if (e.status === 401) onExpired(e.message); else setErr(e.message); });
+  }, [id, onExpired]);
+  useEffect(() => { load(); }, [load]);
+  if (err) return <Alert>{err}</Alert>;
+  if (!d) return <Loading />;
+  const g = d.group, b = d.balance, mine = d.me;
+  const pendingMine = d.expenses.filter((x: Row) => x.status === 'PENDING_APPROVAL' && mine.leader && x.requestedByMemberId !== mine.memberId && !(x.decisions as Row[]).some((dd) => dd.memberId === mine.memberId));
+  const myTotal = d.members.find((x: Row) => x.id === mine.memberId)?.total ?? '0';
+  const done = (msg: string) => { setOk(msg); setView('home'); load(); onReload(); };
+  if (view === 'pin') return <ChangePin onDone={() => done('PIN imebadilishwa')} onCancel={() => setView('home')} />;
+  if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} onClose={() => setView('home')} onDone={(m) => done(m)} />;
+  if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
+  if (view === 'request') return <RequestHelp g={g} members={d.members} available={b.available} onClose={() => setView('home')} onDone={done} />;
+  return (
+    <div className="fp-home">
+      <section className="fp-hello">
+        {onBack && <button type="button" className="vk-link" onClick={onBack}>← Vikundi vyangu</button>}
+        <small>{g.code} · {ROLES[mine.role]}</small>
+        <h1>{g.name}</h1>
+        <p className="muted">{me.person.name} · {mine.memberNo}</p>
+      </section>
+      <Alert kind="ok">{ok}</Alert>
+      {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa kwa muda na CoopLink. Michango mipya haipokelewi.</Alert>}
+      {mine.status === 'PENDING_FEE' ? (
+        <div className="card fp-card vk-fee">
+          <strong>Karibu! Hatua moja tu imebaki</strong>
+          <p>Lipa ada ya usajili ya <b>{tsh(g.joinFee)}</b> mara moja kwa simu ili uanze kuchangia na kuona taarifa zote za kikundi.</p>
+          <Button onClick={() => { setPayKind('JOIN_FEE'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Lipa ada ya usajili</Button>
+        </div>
+      ) : (
+        <>
+          <div className="fp-balance credit">
+            <span>Salio la kikundi</span><strong>{tsh(b.balance)}</strong>
+            <small>Michango yote {tsh(b.collected)} · Msaada uliotolewa {tsh(b.paid)}{Number(b.reserved) > 0 ? ` · ${tsh(b.reserved)} zimeidhinishwa` : ''}</small>
+          </div>
+          <div className="fp-kpis">
+            <div><span>Michango yangu</span><strong>{tsh(myTotal)}</strong><small>{g.contributionAmount ? `Mchango wa kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' '}</small></div>
+            <div><span>Wanachama</span><strong>{d.members.filter((x: Row) => x.status === 'ACTIVE').length}</strong><small>Wachangiaji {b.contributors}</small></div>
+          </div>
+          <div className="vk-actions">
+            <Button onClick={() => { setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
+            {mine.leader && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Omba msaada</Button>}
+            {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
+          </div>
+          {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Matumizi".</Alert>}
+        </>
+      )}
+      <div className="fp-tabs vk-tabs">
+        {([['home', 'Malipo yangu'], ['members', 'Wanachama'], ['expenses', `Matumizi${pendingMine.length ? ` (${pendingMine.length})` : ''}`]] as const).map(([k, l]) =>
+          <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>)}
+      </div>
+      {view === 'home' && <MyPayments rows={d.myPayments} />}
+      {view === 'members' && <Members rows={d.members} me={mine.memberId} />}
+      {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
+      <div className="fp-actions"><Button variant="ghost" onClick={() => setView('pin')}>Badilisha PIN</Button></div>
+    </div>
+  );
+}
+
+function MyPayments({ rows }: { rows: Row[] }) {
+  if (!rows.length) return <div className="card fp-card fp-empty">Bado hujalipa chochote.</div>;
+  return (
+    <div className="card fp-list">{rows.map((p) => (
+      <div className="fp-led" key={p.id}>
+        <div><strong>{p.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'}</strong><small>{dateTime(p.paidAt ?? p.createdAt)}{p.receiptNo ? ` · ${p.receiptNo}` : ''}</small></div>
+        <div className="fp-led-r"><strong>{tsh(p.amount)}</strong><small className={p.status === 'SUCCEEDED' ? 'vk-okt' : p.status === 'FAILED' ? 'vk-bad' : ''}>
+          {p.status === 'SUCCEEDED' ? 'Imepokelewa' : p.status === 'FAILED' ? 'Haikufanikiwa' : p.abandonedAt ? 'Imeghairiwa' : 'Inasubiri PIN'}</small></div>
+      </div>
+    ))}</div>
+  );
+}
+
+function Members({ rows, me }: { rows: Row[]; me: string }) {
+  const max = Math.max(1, ...rows.map((r) => Number(r.total)));
+  return (
+    <div className="card fp-list">{rows.filter((r) => r.status !== 'LEFT').map((m) => (
+      <div className="fp-led vk-mem" key={m.id}>
+        <div><strong>{m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
+          <i className="vk-bar"><b style={{ width: `${(Number(m.total) / max) * 100}%` }} /></i></div>
+        <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small></div>
+      </div>
+    ))}</div>
+  );
+}
+
+function Expenses({ rows, mine, onChange }: { rows: Row[]; mine: Row; onChange: (m: string) => void }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (!rows.length) return <div className="card fp-card fp-empty">Bado hakuna matumizi. Fedha zote ziko salama kwenye salio la kikundi.</div>;
+  return (
+    <div className="fp-cards">{rows.map((x) => {
+      const canDecide = mine.leader && x.status === 'PENDING_APPROVAL' && x.requestedByMemberId !== mine.memberId && !(x.decisions as Row[]).some((d) => d.memberId === mine.memberId);
+      return (
+        <div className="card fp-item" key={x.id}>
+          <header><strong>{tsh(x.amount)} · {x.beneficiaryName}</strong><span className={`vk-st vk-${XST[x.status]?.[0]}`}>{XST[x.status]?.[1] ?? x.status}</span></header>
+          <p>{x.reason}</p>
+          <p className="muted">{x.expenseNo} · aliyeomba {x.requestedBy} · {date(x.createdAt)}{x.paidRef ? ` · kumb. ${x.paidRef}` : ''}</p>
+          {(x.decisions as Row[]).length > 0 && <p className="muted">{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name}`).join(' · ')}</p>}
+          {canDecide && (open === x.id ? <Decide id={x.id} onDone={(m) => { setOpen(null); onChange(m); }} onCancel={() => setOpen(null)} />
+            : <Button size="sm" onClick={() => setOpen(x.id)}>Amua ombi hili</Button>)}
+          {x.status === 'PENDING_APPROVAL' && x.requestedByMemberId === mine.memberId &&
+            <Button size="sm" variant="ghost" onClick={async () => { await vapi(`/expenses/${x.id}/cancel`, { method: 'POST' }).catch(() => null); onChange('Ombi limeondolewa'); }}>Ondoa ombi</Button>}
+        </div>
+      );
+    })}</div>
+  );
+}
+
+function Decide({ id, onDone, onCancel }: { id: string; onDone: (m: string) => void; onCancel: () => void }) {
+  const [pin, setPin] = useState(''); const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const go = async (decision: 'APPROVE' | 'REJECT') => {
+    setBusy(true); setErr(null);
+    try { const r = await vapi<{ expense: Row }>(`/expenses/${id}/decide`, { method: 'POST', body: { decision, pin, note: note || undefined } });
+      onDone(r.expense.status === 'APPROVED' ? 'Umeidhinisha — CoopLink itatuma fedha na wanachama watajulishwa' : r.expense.status === 'REJECTED' ? 'Ombi limekataliwa' : 'Uamuzi wako umehifadhiwa'); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="vk-decide">
+      <input className="input" placeholder="Maelezo (si lazima)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <input className="input fp-pin" type="password" inputMode="numeric" placeholder="PIN yako" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
+      <Alert>{err}</Alert>
+      <div className="vk-actions"><Button size="sm" busy={busy} disabled={pin.length < 4} onClick={() => go('APPROVE')}>Idhinisha</Button>
+        <Button size="sm" variant="danger" busy={busy} disabled={pin.length < 4} onClick={() => go('REJECT')}>Kataa</Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>Ghairi</Button></div>
+    </div>
+  );
+}
+
+/** Malipo kwa simu: ombi la PIN linatumwa, ukurasa unasubiri jibu (sekunde 3 kila mara, hadi dakika 3) */
+function PayFlow({ g, kind, phone, onClose, onDone }: { g: Row; kind: 'JOIN_FEE' | 'CONTRIBUTION'; phone: string; onClose: () => void; onDone: (m: string) => void }) {
+  const [amount, setAmount] = useState(kind === 'JOIN_FEE' ? String(Number(g.joinFee)) : g.contributionAmount ? String(Number(g.contributionAmount)) : '');
+  const [ph, setPh] = useState(phone);
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const [pay, setPay] = useState<Row | null>(null);
+  const tries = useRef(0);
+  useEffect(() => {
+    if (!pay || !['PENDING', 'SENDING'].includes(pay.status)) return;
+    const t = setTimeout(async () => {
+      tries.current++;
+      try { const r = await vapi<{ payment: Row }>(`/payments/${pay.id}`); setPay({ ...pay, ...r.payment }); } catch { /* jaribu tena */ }
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [pay]);
+  useEffect(() => { if (pay?.status === 'SUCCEEDED') onDone(kind === 'JOIN_FEE' ? `Ada ya usajili imepokelewa (${pay.receiptNo}). Karibu kikundini!` : `Mchango wa ${tsh(pay.amount)} umepokelewa (${pay.receiptNo}). Asante!`); }, [pay, kind, onDone]);
+  const start = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true); tries.current = 0;
+    try { const r = await vapi<{ payment: Row }>(`/groups/${g.id}/pay`, { method: 'POST', body: { kind, amount: kind === 'CONTRIBUTION' ? Number(amount) : undefined, phone: ph } });
+      if (r.payment.status === 'FAILED') setErr(r.payment.error ?? 'Ombi limekataliwa. Jaribu tena.'); else setPay(r.payment); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  const waiting = pay && ['PENDING', 'SENDING'].includes(pay.status);
+  return (
+    <form className="card fp-card fp-login" onSubmit={start}>
+      <h1>{kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Changia kikundi'}</h1>
+      <p className="muted">{g.name}</p>
+      {waiting ? (
+        <div className="vk-wait">
+          <div className="vk-spin" aria-hidden="true" />
+          <strong>Angalia simu yako {pay!.phone}</strong>
+          <p>Weka PIN ya mtandao wako kuthibitisha {tsh(pay!.amount)}. Ukurasa huu utajua yenyewe malipo yakifika.</p>
+          {tries.current > 20 && <p className="muted">Bado tunasubiri... kama hukupata ujumbe wa PIN, ghairi na ujaribu tena.</p>}
+          <Button type="button" variant="ghost" onClick={async () => { await vapi(`/payments/${pay!.id}/abandon`, { method: 'POST' }).catch(() => null); setPay(null); }}>Push haikufika? Ghairi</Button>
+        </div>
+      ) : pay?.status === 'FAILED' ? (
+        <><Alert>Malipo hayakufanikiwa{pay.detail ? ` (${pay.detail})` : ''}. Hakuna kilichokatwa. Jaribu tena.</Alert><Button type="button" onClick={() => setPay(null)}>Jaribu tena</Button></>
+      ) : (
+        <>
+          {kind === 'CONTRIBUTION' && <div className="field"><label htmlFor="vk-amt">Kiasi (TSh)</label>
+            <input id="vk-amt" className="input fp-big" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} required /></div>}
+          {kind === 'JOIN_FEE' && <div className="fp-balance"><span>Kiasi</span><strong>{tsh(g.joinFee)}</strong><small>Mara moja tu</small></div>}
+          <div className="field"><label htmlFor="vk-ph">Lipa kwa simu namba</label>
+            <input id="vk-ph" className="input fp-big" inputMode="tel" value={ph} onChange={(e) => setPh(e.target.value)} required /></div>
+          <p className="fp-help">M-Pesa, Airtel Money, Mixx by Yas au HaloPesa. Utapokea ombi la PIN kwenye simu hiyo.</p>
+          <Alert>{err}</Alert>
+          <Button type="submit" busy={busy} disabled={kind === 'CONTRIBUTION' && Number(amount) < 500}>Tuma ombi la malipo</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>Rudi</Button>
+        </>
+      )}
+    </form>
+  );
+}
+
+function AddMember({ gid, onClose, onDone }: { gid: string; onClose: () => void; onDone: (m: string) => void }) {
+  const [name, setName] = useState(''); const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try { const r = await vapi<{ member: Row; delivery: { pin: string | null } }>(`/groups/${gid}/members`, { method: 'POST', body: { name, phone } });
+      onDone(r.delivery.pin ? `${name} ameongezwa (${r.member.memberNo}). SMS haikufika — mpe PIN ${r.delivery.pin}; ataibadilisha akiingia.` : `${name} ameongezwa (${r.member.memberNo}) na kutumiwa PIN kwa SMS.`); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form className="card fp-card fp-login" onSubmit={submit}>
+      <h1>Ongeza mwanachama</h1>
+      <p className="muted">Atapata SMS yenye PIN ya kuingia, kisha atalipa ada ya usajili mwenyewe kwa simu yake.</p>
+      <div className="field"><label htmlFor="vk-n">Jina kamili</label><input id="vk-n" className="input fp-big" value={name} onChange={(e) => setName(e.target.value)} placeholder="Jina la kwanza na la mwisho" required /></div>
+      <div className="field"><label htmlFor="vk-p">Simu</label><input id="vk-p" className="input fp-big" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="07XXXXXXXX" required /></div>
+      <Alert>{err}</Alert>
+      <Button type="submit" busy={busy}>Ongeza</Button>
+      <Button type="button" variant="ghost" onClick={onClose}>Ghairi</Button>
+    </form>
+  );
+}
+
+const CATS: [string, string][] = [['MSIBA', 'Msiba'], ['UGONJWA', 'Ugonjwa / matibabu'], ['DHARURA', 'Dharura / janga'], ['MAENDELEO', 'Maendeleo'], ['SHEREHE', 'Sherehe'], ['MENGINEYO', 'Mengineyo']];
+function RequestHelp({ g, members, available, onClose, onDone }: { g: Row; members: Row[]; available: string; onClose: () => void; onDone: (m: string) => void }) {
+  const [f, setF] = useState({ category: 'MSIBA', beneficiaryMemberId: '', beneficiaryName: '', payoutPhone: '', amount: '', reason: '' });
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const pickMember = (mid: string) => { const m = members.find((x) => x.id === mid); setF({ ...f, beneficiaryMemberId: mid, beneficiaryName: m?.name ?? f.beneficiaryName, payoutPhone: m?.phone && !m.phone.includes('•') ? m.phone : f.payoutPhone }); };
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try { await vapi(`/groups/${g.id}/expenses`, { method: 'POST', body: { ...f, beneficiaryMemberId: f.beneficiaryMemberId || undefined, amount: Number(f.amount) } });
+      onDone('Ombi limetumwa kwa viongozi wenzako kuidhinisha'); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <form className="card fp-card fp-login" onSubmit={submit}>
+      <h1>Omba msaada / matumizi</h1>
+      <p className="muted">Salio linalopatikana: <b>{tsh(available)}</b>. Ombi linahitaji idhini ya {g.approvalsRequired > 1 ? `viongozi ${g.approvalsRequired}` : 'kiongozi mmoja'} zaidi yako.</p>
+      <div className="field"><label htmlFor="vk-c">Aina</label><select id="vk-c" className="select" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
+      <div className="field"><label htmlFor="vk-m">Mnufaika ni mwanachama?</label><select id="vk-m" className="select" value={f.beneficiaryMemberId} onChange={(e) => pickMember(e.target.value)}>
+        <option value="">— Hapana / mtu mwingine —</option>{members.filter((m) => m.status === 'ACTIVE').map((m) => <option key={m.id} value={m.id}>{m.name} ({m.memberNo})</option>)}</select></div>
+      <div className="field"><label htmlFor="vk-b">Jina la anayepokea</label><input id="vk-b" className="input" value={f.beneficiaryName} onChange={(e) => setF({ ...f, beneficiaryName: e.target.value })} required /></div>
+      <div className="field"><label htmlFor="vk-pp">Simu itakayopokea fedha</label><input id="vk-pp" className="input" inputMode="tel" value={f.payoutPhone} onChange={(e) => setF({ ...f, payoutPhone: e.target.value })} placeholder="07XXXXXXXX" required /></div>
+      <div className="field"><label htmlFor="vk-a">Kiasi (TSh)</label><input id="vk-a" className="input fp-big" inputMode="numeric" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value.replace(/\D/g, '') })} required /></div>
+      <div className="field"><label htmlFor="vk-r">Sababu</label><textarea id="vk-r" className="textarea" rows={3} value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="mf. Msiba wa baba yake Rehema, mazishi tarehe 12" required /></div>
+      <Alert>{err}</Alert>
+      <Button type="submit" busy={busy} disabled={!f.amount || Number(f.amount) > Number(available)}>Tuma ombi</Button>
+      <Button type="button" variant="ghost" onClick={onClose}>Ghairi</Button>
+    </form>
+  );
+}

@@ -1901,3 +1901,111 @@ export const staffAlerts = pgTable('staff_alerts', {
   userId: uuid(),
   sentAt: createdAt(),
 });
+
+// =====================================================================
+//  v2.11: COOPLINK VIKUNDI — vikundi vya kijamii (familia, msiba, ugonjwa, maendeleo, marafiki, dharura)
+//  Ni huduma tofauti na AMCOS: hakuna amcosId. Fedha za kila kikundi zina kumbukumbu zake (michango na matumizi),
+//  hazichanganywi na fedha za CoopLink (ada ya usajili ya mwanachama ni mapato ya CoopLink, inahifadhiwa kama JOIN_FEE).
+// =====================================================================
+export const vikundiCounters = pgTable('vikundi_counters', {
+  key: text().primaryKey(),           // GROUP | RECEIPT | EXPENSE
+  value: integer().notNull().default(0),
+});
+
+export const vikundiGroups = pgTable('vikundi_groups', {
+  id: id(),
+  code: text().notNull().unique(),    // VK-0001
+  name: text().notNull(),
+  type: text().notNull(),             // FAMILIA | MSIBA | UGONJWA | MAENDELEO | MARAFIKI | DHARURA
+  description: text(),
+  region: text(),
+  district: text(),
+  contributionAmount: money(),        // mchango wa kawaida unaopendekezwa (si lazima)
+  contributionFrequency: text().notNull().default('MONTHLY'), // WEEKLY | MONTHLY | ANY
+  approvalsRequired: integer().notNull().default(1), // viongozi wangapi (zaidi ya aliyeomba) waidhinishe matumizi
+  joinFee: money().notNull(),         // ada ya usajili ya kila mwanachama wakati kikundi kinafunguliwa (mf. 1240)
+  status: text().notNull().default('ACTIVE'), // ACTIVE | SUSPENDED
+  statusReason: text(),
+  createdById: uuid().references(() => users.id),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index().on(t.status)]);
+
+/** Mtu mmoja (kwa simu yake) anaweza kuwa kwenye vikundi kadhaa — PIN moja kwa vikundi vyote. */
+export const vikundiPeople = pgTable('vikundi_people', {
+  id: id(),
+  phone: text().notNull().unique(),   // 2557XXXXXXXX
+  name: text().notNull(),
+  pinHash: text().notNull(),
+  pinMustChange: boolean().notNull().default(true),
+  failedPins: integer().notNull().default(0),
+  lockedUntil: timestamp({ withTimezone: true }),
+  tokenVersion: integer().notNull().default(0),
+  lastLoginAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+});
+
+export const vikundiMembers = pgTable('vikundi_members', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  personId: uuid().notNull().references(() => vikundiPeople.id),
+  memberNo: text().notNull(),         // VK-0001-03
+  role: text().notNull().default('MWANACHAMA'), // MWENYEKITI | KATIBU | MWEKA_HAZINA | MWANACHAMA
+  status: text().notNull().default('PENDING_FEE'), // PENDING_FEE | ACTIVE | LEFT
+  joinedAt: timestamp({ withTimezone: true }), // ada ya usajili ilipolipwa
+  leftAt: timestamp({ withTimezone: true }),
+  addedByUserId: uuid(),              // Owner / mfanyakazi wa CoopLink
+  addedByMemberId: uuid(),            // kiongozi wa kikundi
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex().on(t.groupId, t.personId), uniqueIndex().on(t.memberNo), index().on(t.groupId)]);
+
+/** Malipo ya simu (mobile money push) ya wanachama: ada ya usajili (mapato ya CoopLink) au mchango (fedha za kikundi). */
+export const vikundiPayments = pgTable('vikundi_payments', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  memberId: uuid().notNull().references(() => vikundiMembers.id),
+  kind: text().notNull(),             // JOIN_FEE | CONTRIBUTION
+  amount: money().notNull(),
+  provider: text().notNull(),         // TEEPAY | ABLINER
+  phone: text().notNull(),
+  payerName: text().notNull(),
+  idempotencyKey: text().notNull().unique(),
+  request: jsonb().notNull(),
+  teepayId: text(),
+  reference: text().unique(),
+  status: text().notNull().default('SENDING'), // SENDING | PENDING | SUCCEEDED | FAILED
+  statusDetail: text(),
+  channel: text(),
+  providerFee: money(),
+  lastError: text(),
+  lastSyncedAt: timestamp({ withTimezone: true }),
+  abandonedAt: timestamp({ withTimezone: true }),
+  paidAt: timestamp({ withTimezone: true }),
+  receiptNo: text().unique(),         // VKR-000001 — inatolewa malipo yakifanikiwa tu
+  note: text(),
+  createdByMemberId: uuid(),
+  createdAt: createdAt(),
+}, (t) => [index().on(t.groupId, t.status), index().on(t.memberId)]);
+
+/** Matumizi / msaada: kiongozi anaomba, viongozi wengine wanaidhinisha, CoopLink inalipa na kuweka kumbukumbu. */
+export const vikundiExpenses = pgTable('vikundi_expenses', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  expenseNo: text().notNull().unique(), // VKM-000001
+  category: text().notNull(),         // MSIBA | UGONJWA | DHARURA | MAENDELEO | SHEREHE | MENGINEYO
+  beneficiaryMemberId: uuid().references(() => vikundiMembers.id),
+  beneficiaryName: text().notNull(),
+  payoutPhone: text().notNull(),      // simu itakayopokea fedha
+  amount: money().notNull(),
+  reason: text().notNull(),
+  status: text().notNull().default('PENDING_APPROVAL'), // PENDING_APPROVAL | APPROVED | PAID | REJECTED | CANCELLED
+  requestedByMemberId: uuid().notNull().references(() => vikundiMembers.id),
+  decisions: jsonb().notNull().default([]), // [{memberId, name, role, decision, note, at}]
+  approvedAt: timestamp({ withTimezone: true }),
+  paidAt: timestamp({ withTimezone: true }),
+  paidRef: text(),                    // kumbukumbu ya muamala halisi wa kutuma fedha
+  paidMethod: text(),
+  paidByUserId: uuid(),
+  paidNote: text(),
+  createdAt: createdAt(),
+}, (t) => [index().on(t.groupId, t.status), index().on(t.status)]);

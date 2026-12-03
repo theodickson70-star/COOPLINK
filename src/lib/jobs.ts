@@ -4,7 +4,8 @@ import { eq, sql } from 'drizzle-orm';
 import { flushSms } from './sms';
 import { db, pool, schema } from '../db';
 import { runSubscriptionSweep } from './subscriptions';
-import { runFeesSweep } from './fees';
+import { anyProvider, runFeesSweep } from './fees';
+import { runVikundiSweep } from './vikundi';
 import { runMonitor } from './monitor';
 import { runRemindersSweep } from './reminders';
 import { runDailyDigests, runStockAlertSms } from './daily';
@@ -60,7 +61,8 @@ async function runJobInner(name: string, fn: () => Promise<unknown>) {
 
 export const JOBS = {
   subscriptions: () => runJob('subscriptions.sweep', () => runSubscriptionSweep()),
-  fees: () => runJob('fees.sweep', () => runFeesSweep()),
+  // v2.11: pia malipo ya simu ya COOPLINK VIKUNDI ambayo webhook haikufika
+  fees: () => runJob('fees.sweep', async () => ({ ...(await runFeesSweep()), vikundi: anyProvider() ? await runVikundiSweep() : 0 })),
   reminders: () => runJob('reminders.sweep', () => runRemindersSweep()),
   stockAlerts: () => runJob('stock.alerts', () => runStockAlertSms()),
   daily: () => runJob('daily.digest', () => runDailyDigests()),

@@ -22,6 +22,7 @@ import { leadsRouter } from './leads.routes';
 import { customersRouter } from './customers.routes';
 import { requestsRouter } from './requests.routes';
 import { notificationsRouter, performanceRouter } from './team.routes';
+import { ownerVikundiRouter } from './vikundi.routes';
 
 export const ownerRouter = Router();
 ownerRouter.use(requirePlatform);
@@ -43,6 +44,7 @@ ownerRouter.use('/support', ownerSupportRouter);
 ownerRouter.use('/sms', ownerSmsRouter);
 ownerRouter.use('/leads', leadsRouter);           // CRM: Huduma kwa Wateja na Masoko
 ownerRouter.use('/customers', customersRouter);
+ownerRouter.use('/vikundi', ownerVikundiRouter);          // v2.11: COOPLINK VIKUNDI
 ownerRouter.use('/requests', requestsRouter);         // maombi ya wafanyakazi kwa Owner
 ownerRouter.use('/notifications', notificationsRouter); // kengele ya kazi
 ownerRouter.use('/team', performanceRouter);            // utendaji wa timu (Owner)   // afya ya wateja, makundi, maelezo ya timu, msaada wa akaunti

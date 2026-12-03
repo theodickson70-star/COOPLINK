@@ -158,6 +158,10 @@ PAGE_LOADERS.push(load_Backup_owner);
 const load_Business_owner = () => import('./owner/Business');
 const OwnerBusiness = lazyPage(load_Business_owner, 'OwnerBusiness');
 PAGE_LOADERS.push(load_Business_owner);
+const load_Vikundi_owner = () => import('./owner/Vikundi');
+const OwnerVikundi = lazyPage(load_Vikundi_owner, 'OwnerVikundi');
+const OwnerVikundiDetail = lazyPage(load_Vikundi_owner, 'OwnerVikundiDetail');
+PAGE_LOADERS.push(load_Vikundi_owner);
 const load_Leads_owner = () => import('./owner/Leads');
 const OwnerLeads = lazyPage(load_Leads_owner, 'OwnerLeads');
 PAGE_LOADERS.push(load_Leads_owner);
@@ -178,6 +182,7 @@ const MemberImport = lazyPage(load_MemberImport_pages, 'MemberImport');
 PAGE_LOADERS.push(load_MemberImport_pages);
 const load_Legal_pages = () => import('./pages/Legal');
 const FarmerPortal = lazyPage(() => import('./pages/FarmerPortal'), 'FarmerPortal');
+const VikundiPortal = lazyPage(() => import('./pages/VikundiPortal'), 'VikundiPortal');
 const PrivacyPage = lazyPage(load_Legal_pages, 'PrivacyPage');
 const TermsGate = lazyPage(load_Legal_pages, 'TermsGate');
 const TermsPage = lazyPage(load_Legal_pages, 'TermsPage');
@@ -277,6 +282,7 @@ export default function App() {
           <Route path="/verify/:token" element={<VerifyDoc />} />
           <Route path="/s/:token" element={<PublicStatement />} />
           <Route path="/mkulima" element={<FarmerPortal />} />
+          <Route path="/vikundi" element={<VikundiPortal />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/change-password" element={<NeedsUser><ChangePassword /></NeedsUser>} />
           <Route path="/owner" element={<Protected area="owner"><OwnerLayout /></Protected>}>
@@ -297,6 +303,8 @@ export default function App() {
             <Route path="support" element={<Perm p="support.read"><OwnerSupport /></Perm>} />
             <Route path="leads" element={<Perm p="leads.read"><OwnerLeads /></Perm>} />
             <Route path="success" element={<Perm p="leads.read"><OwnerSuccess /></Perm>} />
+            <Route path="vikundi" element={<Perm p="vikundi.read"><OwnerVikundi /></Perm>} />
+            <Route path="vikundi/:id" element={<Perm p="vikundi.read"><OwnerVikundiDetail /></Perm>} />
             <Route path="requests" element={<OwnerRequests />} />
             <Route path="support/:id" element={<Perm p="support.read"><OwnerSupportDetail /></Perm>} />
             <Route path="settings" element={<OwnerSettings />} />

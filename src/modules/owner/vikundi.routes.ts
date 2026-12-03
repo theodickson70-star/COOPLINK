@@ -1,0 +1,170 @@
+// =====================================================================
+//  COOPLINK VIKUNDI — upande wa Owner (v2.11)
+//  Kufungua vikundi na viongozi, kuona michango/matumizi, kusimamisha, na dawati la kutuma fedha za msaada
+//  ulioidhinishwa na viongozi wa kikundi. Fedha zinawekwa "zimelipwa" TU kwa kumbukumbu ya muamala halisi.
+// =====================================================================
+import { Router } from 'express';
+import { z } from 'zod';
+import { desc, eq, sql } from 'drizzle-orm';
+import { db, schema } from '../../db';
+import { ah, phoneSchema, uuidParam } from '../../lib/http';
+import { badRequest, conflict, notFound } from '../../lib/errors';
+import { requirePermission, requireReauth } from '../../middleware/auth';
+import { audit } from '../../lib/audit';
+import { getSetting, setSetting } from '../../lib/settings';
+import { fmt2 } from '../../lib/money';
+import { addMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkNext, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+
+export const ownerVikundiRouter = Router();
+const G = schema.vikundiGroups;
+const X = schema.vikundiExpenses;
+
+ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, res) => {
+  const rows = (await db.execute<Record<string, unknown>>(sql`
+    select g.id, g.code, g.name, g.type, g.status, g.region, g.district, g.join_fee as "joinFee", g.created_at as "createdAt",
+      (select count(*) from vikundi_members m where m.group_id = g.id and m.status = 'ACTIVE')::int as "active",
+      (select count(*) from vikundi_members m where m.group_id = g.id and m.status = 'PENDING_FEE')::int as "pendingFee",
+      coalesce((select sum(amount) from vikundi_payments v where v.group_id = g.id and v.kind = 'CONTRIBUTION' and v.status = 'SUCCEEDED'), 0)::text as "collected",
+      coalesce((select sum(amount) from vikundi_expenses x where x.group_id = g.id and x.status = 'PAID'), 0)::text as "paidOut",
+      (select count(*) from vikundi_expenses x where x.group_id = g.id and x.status = 'APPROVED')::int as "toPay"
+    from vikundi_groups g order by g.created_at desc`)).rows;
+  const [t] = (await db.execute<Record<string, string | number>>(sql`
+    select coalesce(sum(amount) filter (where kind = 'JOIN_FEE'), 0)::text as "joinFees",
+      coalesce(sum(amount) filter (where kind = 'CONTRIBUTION'), 0)::text as "contributions",
+      count(*) filter (where kind = 'JOIN_FEE')::int as "joinCount"
+    from vikundi_payments where status = 'SUCCEEDED'`)).rows;
+  const [q] = (await db.execute<{ n: number; total: string }>(sql`select count(*)::int as n, coalesce(sum(amount),0)::text as total from vikundi_expenses where status = 'APPROVED'`)).rows;
+  res.json({ groups: rows, totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee });
+}));
+
+const leader = z.object({ name: z.string().trim().min(3).max(80), phone: phoneSchema });
+ownerVikundiRouter.post('/', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const b = z.object({
+    name: z.string().trim().min(3, 'Weka jina la kikundi').max(80),
+    type: z.enum(Object.keys(VK_TYPES) as [keyof typeof VK_TYPES]),
+    description: z.string().trim().max(300).optional(),
+    region: z.string().trim().max(60).optional(), district: z.string().trim().max(60).optional(),
+    contributionAmount: z.coerce.number().int().min(0).max(5_000_000).optional(),
+    contributionFrequency: z.enum(['WEEKLY', 'MONTHLY', 'ANY']).default('MONTHLY'),
+    approvalsRequired: z.coerce.number().int().min(1).max(2).default(1),
+    leaders: z.object({ MWENYEKITI: leader, KATIBU: leader.optional(), MWEKA_HAZINA: leader }),
+  }).parse(req.body);
+  const phones = Object.values(b.leaders).filter(Boolean).map((l) => l!.phone);
+  if (new Set(phones).size !== phones.length) throw badRequest('Kila kiongozi awe na namba yake ya simu');
+  const joinFee = (await getSetting('vikundi')).joinFee;
+  const added: Awaited<ReturnType<typeof addMember>>[] = [];
+  const out = await db.transaction(async (tx) => {
+    const code = `VK-${String(await vkNext(tx, 'GROUP')).padStart(4, '0')}`;
+    const [g] = await tx.insert(G).values({
+      code, name: b.name, type: b.type, description: b.description || null, region: b.region || null, district: b.district || null,
+      contributionAmount: b.contributionAmount ? fmt2(b.contributionAmount) : null, contributionFrequency: b.contributionFrequency,
+      approvalsRequired: b.approvalsRequired, joinFee: fmt2(joinFee), createdById: req.auth!.userId,
+    }).returning();
+    for (const role of ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const) {
+      const l = b.leaders[role];
+      if (l) added.push(await addMember(tx, { groupId: g.id, name: l.name, phone: l.phone, role, byUserId: req.auth!.userId }));
+    }
+    await audit(tx, req, { action: 'VIKUNDI_GROUP_CREATE', entity: 'VikundiGroup', entityId: g.id, after: { code, name: g.name, type: g.type, joinFee: g.joinFee, leaders: phones.length } });
+    return g;
+  });
+  const delivery = [];
+  for (const a of added) { const d = await sendWelcome(a); delivery.push({ role: a.member.role, phone: a.person.phone, status: d.status, pin: d.pin }); }
+  res.status(201).json({ group: out, delivery });
+}));
+
+ownerVikundiRouter.get('/payouts', requirePermission('vikundi.read'), ah(async (_req, res) => {
+  const rows = (await db.execute<Record<string, unknown>>(sql`
+    select x.*, g.name as "groupName", g.code as "groupCode" from vikundi_expenses x join vikundi_groups g on g.id = x.group_id
+    where x.status in ('APPROVED') order by x.approved_at asc`)).rows;
+  const recent = (await db.execute<Record<string, unknown>>(sql`
+    select x.*, g.name as "groupName", g.code as "groupCode" from vikundi_expenses x join vikundi_groups g on g.id = x.group_id
+    where x.status = 'PAID' order by x.paid_at desc limit 30`)).rows;
+  res.json({ queue: rows, recent, categories: VK_CATEGORIES });
+}));
+
+ownerVikundiRouter.get('/settings', requirePermission('vikundi.read'), ah(async (_req, res) => res.json(await getSetting('vikundi', { fresh: true }))));
+ownerVikundiRouter.put('/settings', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const b = z.object({ joinFee: z.coerce.number().int().min(500, 'Kiwango cha chini cha malipo ya simu ni TSh 500').max(100_000) }).parse(req.body);
+  await requireReauth(req);
+  const before = await getSetting('vikundi', { fresh: true });
+  await db.transaction(async (tx) => {
+    await setSetting(tx, 'vikundi', b, req.auth!.userId);
+    await audit(tx, req, { action: 'VIKUNDI_SETTINGS', entity: 'PlatformSetting', entityId: null, before, after: b });
+  });
+  res.json(b);
+}));
+
+ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const g = await db.query.vikundiGroups.findFirst({ where: eq(G.id, id) });
+  if (!g) throw notFound('Kikundi');
+  const [members, balance, payments, expenses] = await Promise.all([
+    memberTotals(db, g.id), groupBalance(db, g.id),
+    db.execute(sql`select v.id, v.kind, v.amount, v.status, v.provider, v.phone, v.receipt_no as "receiptNo", v.reference, v.paid_at as "paidAt", v.created_at as "createdAt",
+      v.status_detail as "statusDetail", v.last_error as "lastError", m.member_no as "memberNo", p.name
+      from vikundi_payments v join vikundi_members m on m.id = v.member_id join vikundi_people p on p.id = m.person_id
+      where v.group_id = ${g.id} order by v.created_at desc limit 200`),
+    db.select().from(X).where(eq(X.groupId, g.id)).orderBy(desc(X.createdAt)),
+  ]);
+  res.json({ group: g, members, balance, payments: payments.rows, expenses, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
+}));
+
+ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ name: z.string().trim().min(3).max(80), phone: phoneSchema, role: z.enum(['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA', 'MWANACHAMA']).default('MWANACHAMA') }).parse(req.body);
+  const r = await db.transaction(async (tx) => {
+    const r = await addMember(tx, { groupId: id, ...b, byUserId: req.auth!.userId });
+    await audit(tx, req, { action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, role: b.role } });
+    return r;
+  });
+  const d = await sendWelcome(r);
+  res.status(201).json({ member: r.member, delivery: { status: d.status, pin: d.pin } });
+}));
+
+ownerVikundiRouter.post('/:id/status', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ status: z.enum(['ACTIVE', 'SUSPENDED']), reason: z.string().trim().min(5, 'Eleza sababu').max(300) }).parse(req.body);
+  const g = await db.query.vikundiGroups.findFirst({ where: eq(G.id, id) });
+  if (!g) throw notFound('Kikundi');
+  if (g.status === b.status) throw conflict('Kikundi tayari kiko katika hali hiyo');
+  await db.transaction(async (tx) => {
+    await tx.update(G).set({ status: b.status, statusReason: b.reason }).where(eq(G.id, id));
+    await audit(tx, req, { action: 'VIKUNDI_GROUP_STATUS', entity: 'VikundiGroup', entityId: id, before: { status: g.status }, after: b });
+  });
+  res.json({ ok: true });
+}));
+
+/** Kuhakiki malipo ya simu yaliyokwama (yanasomwa tena kwa mtoa huduma) */
+ownerVikundiRouter.post('/payments/:id/sync', requirePermission('vikundi.read'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const p = await syncVikundiPayment(id);
+  res.json({ payment: { id: p.id, status: p.status, receiptNo: p.receiptNo } });
+}));
+
+/** Fedha za msaada zimetumwa: kumbukumbu ya muamala halisi ni LAZIMA. */
+ownerVikundiRouter.post('/expenses/:id/paid', requirePermission('vikundi.payout'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({
+    method: z.enum(['MOBILE_MONEY', 'BANK', 'CASH']),
+    reference: z.string().trim().min(4, 'Weka kumbukumbu ya muamala (mf. namba ya muamala wa M-Pesa)').max(80),
+    note: z.string().trim().max(300).optional(),
+    confirmPassword: z.string().optional(), confirmCode: z.string().optional(),
+  }).parse(req.body);
+  await requireReauth(req);
+  const out = await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from vikundi_expenses where id = ${id} for update`);
+    const e = await tx.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
+    if (!e) throw notFound('Ombi');
+    if (e.status !== 'APPROVED') throw conflict(e.status === 'PAID' ? 'Tayari limelipwa' : 'Ombi hili halijaidhinishwa na viongozi wa kikundi');
+    const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
+    const bal = await groupBalance(tx, g.id);
+    // fedha zilizopo lazima zitoshe (zilizoidhinishwa zimeshahifadhiwa — salio halisi lazima liwe ≥ kiasi)
+    if (Number(bal.balance) < Number(e.amount)) throw badRequest(`Salio la kikundi (TSh ${bal.balance}) halitoshi kulipa ombi hili`);
+    const [u] = await tx.update(X).set({ status: 'PAID', paidAt: new Date(), paidRef: b.reference, paidMethod: b.method, paidNote: b.note ?? null, paidByUserId: req.auth!.userId })
+      .where(eq(X.id, id)).returning();
+    await audit(tx, req, { action: 'VIKUNDI_EXPENSE_PAID', entity: 'VikundiExpense', entityId: id, before: { status: e.status }, after: { amount: e.amount, method: b.method, reference: b.reference, group: g.code } });
+    await smsExpensePaid(tx, u, g);
+    return u;
+  });
+  res.json({ expense: out });
+}));

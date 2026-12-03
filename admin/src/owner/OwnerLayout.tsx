@@ -43,6 +43,7 @@ export const OWNER_NAV: { to: string; label: string; sub: string; icon: ReactNod
   { to: '/owner/leads', label: 'Leads & CRM', sub: 'Wateja watarajiwa', icon: I.leads, perm: 'leads.read', group: 'Wateja' },
   { to: '/owner/amcos', label: 'AMCOS Management', sub: 'Wateja (vyama)', icon: I.amcos, perm: 'amcos.read', group: 'Wateja' },
   { to: '/owner/support', label: 'Support Tickets', sub: 'Msaada kwa vyama', icon: I.support, perm: 'support.read', group: 'Wateja' },
+  { to: '/owner/vikundi', label: 'COOPLINK VIKUNDI', sub: 'Vikundi vya kusaidiana', icon: I.amcos, perm: 'vikundi.read', group: 'Wateja' },
   { to: '/owner/subscriptions', label: 'Subscriptions & Pricing', sub: 'Mipango na bei', icon: I.subs, perm: 'subscriptions.read', group: 'Wateja' },
   { to: '/owner/finance', label: 'Finance & Revenue', sub: 'Fedha za kampuni', icon: I.finance, perm: 'finance.read', group: 'Fedha na Biashara' },
   { to: '/owner/business', label: 'Business Center', sub: 'Malengo na ukuaji', icon: I.business, perm: 'business.read', group: 'Fedha na Biashara' },

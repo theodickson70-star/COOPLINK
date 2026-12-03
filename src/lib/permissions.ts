@@ -35,6 +35,10 @@ export const PERMISSIONS = {
   'amcos.help': 'Msaada wa akaunti za watumishi wa vyama (kutoka vifaa vyote, maelekezo ya nenosiri) — bila kuona wala kuweka nenosiri',
   'leads.read': 'Kuona wateja watarajiwa (leads)',
   'leads.manage': 'Kusimamia leads: kuongeza, kupangia, kufuatilia na kugeuza kuwa wateja',
+  // v2.11 — COOPLINK VIKUNDI
+  'vikundi.read': 'Kuona COOPLINK VIKUNDI (vikundi, michango, matumizi)',
+  'vikundi.manage': 'Kufungua vikundi, kuongeza viongozi na kusimamisha kikundi',
+  'vikundi.payout': 'Kutuma fedha za msaada ulioidhinishwa na kuweka kumbukumbu ya muamala',
 } as const;
 export type Permission = keyof typeof PERMISSIONS;
 export const ALL_PERMISSIONS = Object.keys(PERMISSIONS) as Permission[];
@@ -54,10 +58,10 @@ export const isStaffRole = (r: Role) => STAFF_ROLES.includes(r);
 
 const SUCCESS_TEAM: Permission[] = [
   'platform.dashboard', 'amcos.read', 'amcos.create', 'amcos.help', 'subscriptions.read',
-  'comms.read', 'comms.send', 'support.read', 'support.manage', 'business.read', 'leads.read', 'leads.manage',
+  'comms.read', 'comms.send', 'support.read', 'support.manage', 'business.read', 'leads.read', 'leads.manage', 'vikundi.read', 'vikundi.manage',
 ];
 export const ROLE_DEFAULTS: Record<string, Permission[]> = {
-  FINANCE_MANAGER: ['platform.dashboard', 'amcos.read', 'subscriptions.read', 'subscriptions.manage', 'finance.read', 'finance.manage', 'business.read', 'support.read', 'support.manage'],
+  FINANCE_MANAGER: ['platform.dashboard', 'amcos.read', 'subscriptions.read', 'subscriptions.manage', 'finance.read', 'finance.manage', 'business.read', 'support.read', 'support.manage', 'vikundi.read', 'vikundi.payout'],
   TECH_SUPPORT: ['platform.dashboard', 'amcos.read', 'amcos.help', 'system.read', 'system.manage', 'backup.read', 'security.read', 'support.read', 'support.manage'],
   CUSTOMER_SUPPORT: SUCCESS_TEAM,
   MARKETING_MANAGER: SUCCESS_TEAM, // cheo cha zamani — sasa ni sawa na Huduma kwa Wateja na Masoko

@@ -43,6 +43,7 @@ import { billingRouter, feeGuard } from './modules/billing.routes';
 import { lookupRouter } from './modules/lookup.routes';
 import { supportRouter } from './modules/support.routes';
 import { farmerRouter } from './modules/farmer.routes';
+import { vikundiRouter } from './modules/vikundi.routes';
 import { startupState } from './lib/startup';
 import { superAdminStatus } from './lib/super-admin';
 
@@ -58,7 +59,7 @@ const VERSION: string = (() => {
 export function createApp() {
   const app = express();
   // Kinga ya jumla: hash ya PIN ya mkulima haitoki kwenye API yoyote, hata route ikirudisha safu nzima ya members.
-  const HIDDEN_KEYS = new Set(['portalPinHash', 'portalTokenVersion']);
+  const HIDDEN_KEYS = new Set(['portalPinHash', 'portalTokenVersion', 'pinHash', 'pin_hash', 'idempotencyKey']); // v2.11: PIN za VIKUNDI pia
   // Idadi za stoo zina desimali 4 (mbolea ya vitalu kwa kilo: 0.0600 mfuko). Zisizohitaji desimali 4 zinaonyeshwa kwa 2 (20.0000 -> 20.00).
   const QTY_KEYS = new Set(['quantity', 'balance', 'received', 'issued', 'returned', 'adjusted', 'damaged', 'expired', 'countedQty', 'systemQty', 'difference']);
   app.set('json replacer', (k: string, v: unknown) => {
@@ -95,6 +96,7 @@ export function createApp() {
   api.use('/public', publicRouter);
   api.use('/auth', authRouter);
   api.use('/farmer', farmerRouter);             // Portal ya mkulima — ina uthibitisho wake (token ya mkulima tu)
+  api.use('/vikundi', vikundiRouter);           // v2.11: COOPLINK VIKUNDI — token ya wanachama wa vikundi tu
 
   // Kila kitu chini ya hapa kinahitaji kuingia
   api.use(authenticate);

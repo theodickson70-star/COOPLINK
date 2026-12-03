@@ -1,4 +1,5 @@
 // Njia zisizohitaji kuingia, na matangazo kwa watumiaji wa vyama
+import { syncVikundiAbliner, syncVikundiByReference } from '../lib/vikundi';
 import { checkLocation, TZ_LOCATIONS, villagesOf } from '../lib/locations';
 import { LEGAL_EFFECTIVE, LEGAL_EFFECTIVE_EN, LEGAL_VERSION } from '../lib/legal';
 import { applyDeliveryEvent, normPhone, sendNow, smsConfigured, smsEnabled, toGsm, verifyAstraSignature } from '../lib/sms';
@@ -94,6 +95,7 @@ publicRouter.post('/teepay/webhook', ah(async (req, res) => {
   if (type.startsWith('payment.') && ref) {
     const [mp] = await db.select({ id: schema.platformMobilePayments.id }).from(schema.platformMobilePayments).where(eq(schema.platformMobilePayments.reference, String(ref)));
     if (mp) await syncMobilePayment(mp.id); // ikishindwa -> 500 -> TeePay itarudia baadaye
+    else await syncVikundiByReference(String(ref)); // v2.11: malipo ya COOPLINK VIKUNDI
   }
   await db.insert(schema.teepayEvents).values({ id: eventId, type: type || 'unknown', payload: req.body ?? {} }).onConflictDoNothing();
   res.json({ ok: true });
@@ -115,7 +117,7 @@ publicRouter.post('/abliner/webhook', ah(async (req, res) => {
   const [seen] = await db.select({ id: schema.teepayEvents.id }).from(schema.teepayEvents).where(eq(schema.teepayEvents.id, eventId));
   if (seen) return res.json({ ok: true, duplicate: true });
   const type = String(req.body?.event ?? req.body?.type ?? '');
-  if (type.startsWith('transaction.')) await syncAblinerWebhook(req.body?.data); // ikishindwa -> 500 -> Abliner wanarudia
+  if (type.startsWith('transaction.') && !(await syncAblinerWebhook(req.body?.data))) await syncVikundiAbliner(req.body?.data); // ikishindwa -> 500 -> Abliner wanarudia
   await db.insert(schema.teepayEvents).values({ id: eventId, type: type || 'unknown', payload: req.body ?? {} }).onConflictDoNothing();
   res.json({ ok: true });
 }));

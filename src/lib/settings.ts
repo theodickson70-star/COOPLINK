@@ -44,6 +44,9 @@ export interface BusinessProfile {
   supportPhone: string; supportEmail: string;
 }
 
+/** v2.11: COOPLINK VIKUNDI — ada ya usajili ya kila mwanachama (mara moja) */
+export interface VikundiConfig { joinFee: number }
+
 export const DEFAULTS = {
   config: { defaultTrialDays: 14, defaultGraceDays: 7, expiringWindowDays: 14, enforceSubscriptions: true, currency: 'TZS' } as PlatformConfig,
   fees: { enabled: true, entranceFee: 45000, entranceDays: 3, seasonFee: 700000, seasonInstallments: 2, deadlineMonth: 10, deadlineDay: 15, primaryProvider: 'TEEPAY' } as FeeConfig,
@@ -52,6 +55,7 @@ export const DEFAULTS = {
   maintenance: { enabled: false, message: 'Mfumo uko kwenye matengenezo. Tafadhali jaribu tena baadaye.' } as Maintenance,
   banner: { enabled: false, message: '', tone: 'info' } as Banner,
   switches: { mobilePayments: true, sms: true, farmerPortal: true, nameLookup: true } as Switches,
+  vikundi: { joinFee: 1240 } as VikundiConfig,
   'sms.events': SMS_EVENT_DEFAULTS as Record<SmsKind, boolean>,
   'sms.limits': { broadcastPerMonth: 1000, pricePerSms: 20, quietStart: 21, quietEnd: 7 } as SmsLimits,
   'integrations.tests': {} as IntegrationTests,

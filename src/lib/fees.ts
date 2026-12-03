@@ -15,8 +15,10 @@ import { db, schema, type DbOrTx } from '../db';
 import { D, fmt2, tshText } from './money';
 import { getSetting } from './settings';
 import { addDays, nextInvoiceNo, today } from './subscriptions';
-import { createCollection, fromMinor, getCollection, teepayConfig, TeePayError, toMinor, type Collection, type CollectionCreate } from './teepay';
-import { ablinerConfig, ablinerStatus, createDeposit, findDeposit, type AblinerTxn, type DepositCreate } from './abliner';
+import { TeePayError, toMinor } from './teepay';
+import { type AblinerTxn } from './abliner';
+import { anyProvider, asciiText, buildRequest, fromAbliner, PROVIDER_NAME, providerOrder as providerOrderFor, readRemote as readRemoteBy, sendRemote, type Payer, type Provider, type Remote } from './mobile-pay';
+export { anyProvider, asciiText, PROVIDER_NAME, type Payer, type Provider } from './mobile-pay';
 import { badRequest, conflict, notFound } from './errors';
 import { recordFeeExpense } from './fee-expense';
 
@@ -43,9 +45,6 @@ async function sysAudit(tx: DbOrTx, action: string, amcosId: string, entityId: s
 
 /** 255712345678 -> 0712345678 (muundo wa mfano wa TeePay) */
 export const localPhone = (p?: string | null) => (p && /^255[67]\d{8}$/.test(p) ? '0' + p.slice(3) : undefined);
-/** Herufi za kawaida tu (bila — wala alama nyingine) ili ombi lisikataliwe kwa sababu ya herufi. */
-export const asciiText = (s: string, max: number) =>
-  s.normalize('NFKD').replace(/[\u2013\u2014]/g, '-').replace(/[^\x20-\x7E]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
 /** Chama kipya: kidaiwe ada ya kingilio (kama ada zimewashwa). Haiundi mara mbili. */
 export async function ensureEntranceFee(tx: DbOrTx, amcosId: string, userId?: string | null, opts: { force?: boolean } = {}) {
@@ -119,76 +118,34 @@ export function allowedAmounts(f: Fee) {
 //  Njia ya kwanza ikikataa ombi waziwazi (jibu la 4xx), ombi linatumwa papo hapo kwa njia ya pili.
 //  Jibu lisilo wazi (mtandao/5xx) HALIHAMISHWI — huenda push ilishatumwa; linahakikiwa kwa Idempotency-Key ileile.
 // ---------------------------------------------------------------------
-export type Provider = 'TEEPAY' | 'ABLINER';
-export const PROVIDER_NAME: Record<Provider, string> = { TEEPAY: 'TeePay', ABLINER: 'Abliner' };
 const OPEN: MobilePay['status'][] = ['SENDING', 'PENDING'];
 const STALE_MS = 10 * 60_000; // ombi lisilojibiwa kwa dakika 10 haliwezi kuzuia ombi jipya
-const enabledOf = (p: Provider) => (p === 'TEEPAY' ? teepayConfig().enabled : ablinerConfig().enabled);
-export const anyProvider = () => teepayConfig().enabled || ablinerConfig().enabled;
 
-/** Hali ya muamala kwa mtoa huduma, kwa umbo moja */
-interface Remote { id?: string; reference?: string; status: 'SUCCEEDED' | 'FAILED' | 'PENDING'; detail?: string; amount?: string; channel?: string; providerFee?: string }
-
-const fromCollection = (c: Collection): Remote => ({
-  id: c.id, reference: c.public_reference, detail: c.status_detail, channel: c.channel ?? c.method,
-  status: c.status === 'succeeded' ? 'SUCCEEDED' : c.status === 'failed' ? 'FAILED' : 'PENDING',
-  amount: c.money?.amount_minor ? fromMinor(c.money.amount_minor) : undefined,
-  providerFee: c.fee?.amount_minor ? fromMinor(c.fee.amount_minor) : undefined,
-});
-const fromAbliner = (t: AblinerTxn): Remote => ({
-  id: t.id, reference: t.reference, status: ablinerStatus(t.status), channel: t.method,
-  amount: t.amount != null ? fmt2(t.amount) : t.amount_cents != null ? fmt2(D(t.amount_cents).dividedBy(100)) : undefined,
-  detail: ablinerStatus(t.status) === 'FAILED' ? String(t.status) : undefined,
-});
-
-/** Mpangilio wa njia: ya kwanza kwa mipangilio ya Owner. Njia iliyoshindwa yenyewe, au ambayo push yake haikufika (Meneja ameghairi),
- *  ndani ya dakika 30 kwa ada hii inawekwa mwisho. Mteja akighairi mwenyewe kwenye simu, njia haibadilishwi. */
+/** Mpangilio wa njia kwa ada hii (ombi la mwisho linaamua kama njia ya kwanza iwekwe mwisho). */
 async function providerOrder(feeId: string): Promise<Provider[]> {
-  const c = await getSetting('fees');
-  let order: Provider[] = c.primaryProvider === 'ABLINER' ? ['ABLINER', 'TEEPAY'] : ['TEEPAY', 'ABLINER'];
-  order = order.filter(enabledOf);
   const [last] = await db.select().from(MP).where(eq(MP.feeId, feeId)).orderBy(sql`${MP.createdAt} desc`).limit(1);
-  if (order.length > 1 && last && last.provider === order[0] && ((last.status === 'FAILED' && !!last.lastError && !last.statusDetail) || last.abandonedAt) && Date.now() - last.createdAt.getTime() < 30 * 60_000) order.reverse();
-  return order;
+  return providerOrderFor(last);
 }
 
 /** Tuma ombi kwa mtoa huduma wa safu hii. definitive = mtoa huduma amekataa waziwazi (inaruhusu kuhamia njia nyingine). */
 async function sendCreate(mp: MobilePay): Promise<{ mp: MobilePay; definitive: boolean }> {
-  try {
-    const remote = mp.provider === 'ABLINER'
-      ? fromAbliner((await createDeposit(mp.request as DepositCreate, mp.idempotencyKey)).data)
-      : fromCollection((await createCollection(mp.request as CollectionCreate, mp.idempotencyKey)).data);
+  const r = await sendRemote(mp.provider as Provider, mp.request, mp.idempotencyKey);
+  if (r.ok) {
     const [u] = await db.update(MP).set({
-      teepayId: remote.id ?? mp.teepayId, reference: remote.reference ?? mp.reference,
-      status: remote.status === 'FAILED' ? 'FAILED' : 'PENDING', // "succeeded" inarekodiwa na sync pekee
-      statusDetail: remote.detail ?? null, lastError: null, lastSyncedAt: new Date(),
+      teepayId: r.remote.id ?? mp.teepayId, reference: r.remote.reference ?? mp.reference,
+      status: r.remote.status === 'FAILED' ? 'FAILED' : 'PENDING', // "succeeded" inarekodiwa na sync pekee
+      statusDetail: r.remote.detail ?? null, lastError: null, lastSyncedAt: new Date(),
     }).where(eq(MP.id, mp.id)).returning();
-    return { mp: u, definitive: remote.status === 'FAILED' };
-  } catch (e) {
-    const err = e as TeePayError;
-    const isProv = err instanceof TeePayError;
-    const code = isProv ? err.code : 'error';
-    const stillOpen = ['idempotency_conflict', 'request_in_progress'].includes(code);
-    const definitive = isProv && !stillOpen && code !== 'ussd_session_busy' && ((err.status >= 400 && err.status < 500) || code === 'not_configured');
-    const failed = isProv && !stillOpen && (definitive || code === 'ussd_session_busy');
-    const msg = `${PROVIDER_NAME[mp.provider as Provider] ?? mp.provider}: ${code}: ${err.message}${isProv && err.requestId ? ` (request_id ${err.requestId})` : ''}`.slice(0, 600);
-    const [u] = await db.update(MP).set({ status: failed ? 'FAILED' : 'SENDING', lastError: msg, lastSyncedAt: new Date() }).where(eq(MP.id, mp.id)).returning();
-    return { mp: u, definitive };
+    return { mp: u, definitive: r.remote.status === 'FAILED' };
   }
+  const [u] = await db.update(MP).set({ status: r.failed ? 'FAILED' : 'SENDING', lastError: r.message, lastSyncedAt: new Date() }).where(eq(MP.id, mp.id)).returning();
+  return { mp: u, definitive: r.definitive };
 }
-
-export interface Payer { phone: string; name: string; email: string }
 
 async function newAttempt(tx: DbOrTx, f: Fee, a: { name: string; code: string }, provider: Provider, amount: string, payer: Payer, userId: string) {
   const id = randomUUID();
   const key = `cooplink_mm_${id.replace(/-/g, '')}`;
-  const request = provider === 'ABLINER'
-    ? ({ amount: Number(D(amount).toFixed(0)), method: 'mobile', currency: 'TZS', phone: payer.phone, reference: key } satisfies DepositCreate)
-    : ({
-      money: { amount_minor: toMinor(amount), currency: 'TZS' },
-      customer: { country: 'TZ', phone: `+${payer.phone}`, name: asciiText(payer.name, 120), email: payer.email.trim().toLowerCase() },
-      description: asciiText(`CoopLink ${f.label} - ${a.name} (${a.code})`, 240),
-    } satisfies CollectionCreate);
+  const request = buildRequest(provider, amount, payer, `CoopLink ${f.label} - ${a.name} (${a.code})`, key);
   const [mp] = await tx.insert(MP).values({
     id, feeId: f.id, amcosId: f.amcosId, provider, amount: fmt2(amount), amountMinor: toMinor(amount), phone: payer.phone, payerName: asciiText(payer.name, 120),
     idempotencyKey: key, request, createdById: userId, isTest: !!f.testAmount,
@@ -227,12 +184,7 @@ export async function requestMobilePayment(feeId: string, amount: string, payer:
   }
 }
 
-/** Soma hali ya ombi kwa mtoa huduma wake. */
-async function readRemote(mp: MobilePay): Promise<Remote | null> {
-  if (mp.provider === 'ABLINER') { const t = await findDeposit(mp.idempotencyKey); return t ? fromAbliner(t) : null; }
-  if (!mp.reference) return null;
-  return fromCollection((await getCollection(mp.reference)).data);
-}
+const readRemote = (mp: MobilePay) => readRemoteBy(mp.provider, mp.idempotencyKey, mp.reference);
 
 /**
  * Soma hali ya malipo kwa mtoa huduma; yakiwa yamefanikiwa rekodi malipo (mara moja tu), funga ada, fungua chama.

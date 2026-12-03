@@ -3023,3 +3023,32 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .wf-go { flex: none; align-self: center; font-size: 12.5px; font-weight: 600; color: var(--green); text-decoration: none; padding: 5px 10px; border-radius: 10px; border: 1px solid var(--line); }
 .wf-go:hover { background: var(--line-2); }
 @media (max-width: 520px) { .wf-grid { grid-template-columns: 1fr; } .fs-step { min-width: 112px; } }
+
+/* ---- v2.11: COOPLINK VIKUNDI (portal ya wanachama) ---- */
+.vk-tag { margin-left: 4px; padding: 3px 9px; border-radius: 999px; background: var(--gold); color: #1d1a0f; font: 800 11px var(--font-head); letter-spacing: .1em; }
+.vk-hero span { font: 800 12px var(--font-head); letter-spacing: .14em; color: var(--green); }
+.vk-hero h1 { margin: 4px 0 6px; }
+.vk-link { background: none; border: 0; color: var(--green); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; padding: 4px 0; text-align: left; }
+.vk-pick { text-align: left; width: 100%; cursor: pointer; font: inherit; color: inherit; border: 1px solid var(--line); }
+.vk-pick:hover { border-color: var(--green); }
+.vk-fee { display: grid; gap: 10px; border: 2px solid var(--gold); background: linear-gradient(180deg, rgba(227,168,58,.10), transparent); margin-bottom: 14px; }
+.vk-fee strong { font-family: var(--font-head); font-size: 18px; color: var(--head); }
+.vk-fee p { margin: 0; }
+.vk-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.vk-actions .btn { flex: 1 1 auto; }
+.vk-tabs { grid-template-columns: repeat(3, 1fr); }
+.vk-bar { display: block; height: 5px; border-radius: 5px; background: var(--tint); margin-top: 6px; overflow: hidden; max-width: 220px; }
+.vk-bar b { display: block; height: 100%; background: linear-gradient(90deg, var(--green), var(--gold)); border-radius: 5px; }
+.vk-st { font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 999px; white-space: nowrap; height: fit-content; }
+.vk-wait-st, .vk-st.vk-wait { background: rgba(227,168,58,.18); color: #7a5308; }
+.vk-st.vk-ok { background: rgba(31,122,82,.14); color: var(--green); }
+.vk-st.vk-paid { background: var(--green); color: #fff; }
+.vk-st.vk-bad { background: rgba(200,85,61,.14); color: #8e2e1c; }
+.vk-st.vk-muted { background: var(--tint); color: var(--muted); }
+.vk-okt { color: var(--green); font-weight: 600; }
+.vk-bad { color: #8e2e1c; font-weight: 600; }
+.vk-decide { display: grid; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.vk-wait { display: grid; gap: 10px; justify-items: center; text-align: center; padding: 10px 0; }
+.vk-wait p { margin: 0; }
+.vk-spin { width: 44px; height: 44px; border-radius: 50%; border: 4px solid var(--tint); border-top-color: var(--green); animation: vkspin 1s linear infinite; }
+@keyframes vkspin { to { transform: rotate(360deg); } }
