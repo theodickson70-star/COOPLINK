@@ -68,7 +68,7 @@ vikundiRouter.post('/forgot-pin', limiter(5), ah(async (req, res) => {
   if (p) {
     const pin = newPin();
     await db.update(PE).set({ pinHash: await bcrypt.hash(pin, 10), pinMustChange: true, tokenVersion: p.tokenVersion + 1, failedPins: 0, lockedUntil: null }).where(eq(PE.id, p.id));
-    const text = `COOPLINK VIKUNDI: PIN yako mpya ni ${pin}. Ingia cooplink.site/vikundi kwa simu ${local(phone)} na uibadilishe. Kama hukuomba, puuza ujumbe huu.`;
+    const text = `CoopLink Vikundi: PIN yako mpya ni ${pin}. Ingia cooplink.site/vikundi kwa simu ${local(phone)} na uibadilishe. Kama hukuomba, puuza.`;
     await sendNow({ kind: 'VIKUNDI_ACCESS', phone, text, logText: text.replace(pin, '****'), referenceType: 'VikundiPerson', referenceId: p.id });
     await log(req, 'VIKUNDI_PIN_RESET', p.id);
   }

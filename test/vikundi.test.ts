@@ -10,7 +10,7 @@ import { sql } from 'drizzle-orm';
 import { createApp } from '../src/app';
 import { db, pool } from '../src/db';
 import { hashPassword } from '../src/lib/security';
-import { dryOutbox, flushSms } from '../src/lib/sms';
+import { splitSms, dryOutbox, flushSms } from '../src/lib/sms';
 import { setSetting } from '../src/lib/settings';
 
 let base = '';
@@ -140,8 +140,9 @@ test('Owner anafungua kikundi na viongozi; viongozi wanapata PIN kwa SMS', async
   const logged = (await db.execute<{ text: string }>(sql`select message as text from sms_logs where phone = ${L.MWENYEKITI} order by created_at desc limit 1`)).rows[0];
   assert.ok(logged, 'SMS imeandikwa kwenye kumbukumbu');
   assert.ok(!/PIN \d{4}/.test(logged.text), 'PIN imefichwa kwenye kumbukumbu');
-  assert.ok(logged.text.startsWith(`Familia ya Mzee Juma ${RUN}`.slice(0, 40)), 'SMS inaanza na jina la kikundi');
-  assert.match(logged.text, /umesajiliwa kuwa mwanachama wa Familia ya Mzee Juma/);
+  assert.ok(logged.text.startsWith(`Familia ya Mzee Juma`), 'SMS inaanza na jina la kikundi');
+  assert.match(logged.text, /umesajiliwa mwanachama VK-\d{4}-01/);
+  assert.ok(logged.text.length <= 160, `SMS moja (herufi ${logged.text.length})`);
 });
 
 test('Kuingia: PIN ya SMS lazima ibadilishwe; PIN dhaifu inakataliwa', async () => {
@@ -177,7 +178,7 @@ test('Ada ya usajili (TSh 1,240) inawasha uanachama; haiingii kwenye salio la ki
   assert.equal(g.body.balance.balance, '0.00', 'ada ya usajili ni mapato ya CoopLink, si ya kikundi');
   assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/pay`, chair, { kind: 'JOIN_FEE' })).status, 409, 'haiwezi kulipwa mara mbili');
   await flushSms();
-  assert.ok(dryOutbox.some((x) => x.phone === L.MWENYEKITI && /ada yako ya usajili TSh 1,240 imepokelewa/.test(x.text)), 'risiti ya SMS');
+  assert.ok(dryOutbox.some((x) => x.phone === L.MWENYEKITI && /ada TSh 1,240 imepokelewa, risiti VKR-/.test(x.text)), 'risiti ya SMS');
 });
 
 test('Kiongozi anaongeza mwanachama; michango inaonekana kwa wote (simu imefichwa kwa wasio viongozi)', async () => {
@@ -246,7 +247,7 @@ test('Msaada: kiongozi anaomba, mwingine anaidhinisha kwa PIN, CoopLink inalipa 
   assert.equal(g.balance.balance, '9000.00');
   assert.equal(g.expenses[0].paidRef, 'QK7X1ABC9');
   // (taarifa ya kawaida: inaweza kusubiri saa za utulivu za usiku — inaangaliwa kwenye foleni ya SMS)
-  const q2 = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and message like '%zimetolewa kwa Rehema Juma%' and message like '%Salio la kikundi sasa: TSh 9,000%'`)).rows[0].n;
+  const q2 = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and message like '%zimetolewa kwa Rehema Juma%' and message like '%Salio la kikundi sasa: TSh 9,000%' and length(message) <= 160`)).rows[0].n;
   assert.equal(q2, 4, 'wanachama wote hai (4) wanajulishwa');
   // kukataa
   const r2 = await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, treasurer, { ...body, amount: 2000, category: 'DHARURA', pin: '3691' });
@@ -286,6 +287,11 @@ test('Owner: muhtasari, kusimamisha kikundi, ada ya usajili kwenye mipangilio', 
   assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${sec.id}/resend`, member)).status, 403, 'mwanachama wa kawaida hawezi');
   assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${mem.id}/resend`, chair)).body.delivery.status, 'SENT');
   assert.equal((await call('GET', '/api/v1/vikundi/me', member)).status, 401, 'PIN mpya inafuta vikao vya zamani');
+  // AstraCall inakataa ujumbe zaidi ya herufi 160: SMS zote za vikundi ni moja moja
+  const long = (await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind like 'VIKUNDI_%' and length(message) > 160`)).rows[0].n;
+  assert.equal(long, 0, 'SMS zote za vikundi <= herufi 160');
+  const parts = splitSms('neno '.repeat(70).trim());
+  assert.ok(parts.length === 3 && parts.every((x) => x.length <= 160) && parts[2].endsWith('(3/3)'), 'ujumbe mrefu unagawanywa');
   // PIN mpya kwa SMS (jibu ni lilelile hata namba isipokuwepo)
   const f1 = await call('POST', '/api/v1/vikundi/forgot-pin', undefined, { phone: loc(L.KATIBU) });
   const f2 = await call('POST', '/api/v1/vikundi/forgot-pin', undefined, { phone: loc(ph()) });

@@ -72,19 +72,44 @@ export async function providerSend(phone: string, text: string, opts: { kind?: S
   const sender = senderOfKind(opts.kind);
   if (!p) return { status: 'SKIPPED', error: 'Mtoa huduma wa SMS hajasanidiwa (ASTRACALL_API_KEY)', sender };
   if (p === 'DRY') { dryOutbox.push({ phone, text, at: Date.now(), sender }); if (dryOutbox.length > 200) dryOutbox.shift(); return { status: 'SENT', providerRef: 'dry-run', sender }; }
-  try {
-    const { res, data } = await astra('/sms/send', {
-      method: 'POST', idempotencyKey: opts.idempotencyKey ?? `cl-${crypto.randomUUID()}`,
-      body: { to: `+${phone}`, sender_id: sender, message: text, message_type: 'transactional', ...(opts.reference ? { reference: opts.reference.slice(0, 64) } : {}) },
-    });
-    const d = (data.data ?? {}) as Record<string, unknown>;
-    if (res.ok && data.success !== false) return { status: 'SENT', providerRef: String(d.id ?? d.message_id ?? '') || undefined, sender };
-    const code = typeof data.error === 'object' ? (data.error as { code?: string }).code : undefined;
-    return { status: 'FAILED', error: errText(data, res.status), sender, unknown: res.status === 503 || code === 'submission_unknown' };
-  } catch (e) {
-    // Muda umeisha / mtandao: hatujui kama ilipokelewa — rudia kwa key ileile
-    return { status: 'FAILED', error: (e as Error).message, sender, unknown: true };
+  // AstraCall inakubali herufi 1-160 kwa ujumbe mmoja: ujumbe mrefu unagawanywa sehemu (1/2), (2/2)
+  const parts = splitSms(text);
+  const key = opts.idempotencyKey ?? `cl-${crypto.randomUUID()}`;
+  let first: string | undefined;
+  for (let i = 0; i < parts.length; i++) {
+    try {
+      const { res, data } = await astra('/sms/send', {
+        method: 'POST', idempotencyKey: parts.length > 1 && i > 0 ? `${key}-p${i + 1}` : key,
+        body: { to: `+${phone}`, sender_id: sender, message: parts[i], message_type: 'transactional', ...(opts.reference ? { reference: opts.reference.slice(0, 64) } : {}) },
+      });
+      const d = (data.data ?? {}) as Record<string, unknown>;
+      if (res.ok && data.success !== false) { if (i === 0) first = String(d.id ?? d.message_id ?? '') || undefined; continue; }
+      const code = typeof data.error === 'object' ? (data.error as { code?: string }).code : undefined;
+      return { status: 'FAILED', error: `${parts.length > 1 ? `Sehemu ${i + 1}/${parts.length}: ` : ''}${errText(data, res.status)}`, sender, unknown: res.status === 503 || code === 'submission_unknown' };
+    } catch (e) {
+      // Muda umeisha / mtandao: hatujui kama ilipokelewa — rudia kwa key ileile
+      return { status: 'FAILED', error: (e as Error).message, sender, unknown: true };
+    }
   }
+  return { status: 'SENT', providerRef: first, sender };
+}
+
+/** Ujumbe zaidi ya herufi 160 -> sehemu za herufi <= 160 (kwa maneno), kila moja na (1/2) mwishoni */
+export function splitSms(text: string, max = 160): string[] {
+  if (text.length <= max) return [text];
+  const room = max - 6; // " (n/N)"
+  const out: string[] = [];
+  let cur = '';
+  for (const w of text.split(' ')) {
+    const word = w.length > room ? w.match(new RegExp(`.{1,${room}}`, 'g'))! : [w];
+    for (const p of word) {
+      if (!cur) cur = p;
+      else if (cur.length + 1 + p.length <= room) cur += ` ${p}`;
+      else { out.push(cur); cur = p; }
+    }
+  }
+  if (cur) out.push(cur);
+  return out.map((p, i) => `${p} (${i + 1}/${out.length})`);
 }
 
 /** Salio na Sender ID za AstraCall (Owner: SMS Center). Hakuna funguo zinazorudishwa. */
