@@ -1,0 +1,1 @@
+ALTER TABLE "amcos" ADD COLUMN "use_shares" boolean DEFAULT true NOT NULL;

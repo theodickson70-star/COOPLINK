@@ -1,0 +1,323 @@
+// =====================================================================
+//  COOPLINK VIKUNDI — portal ya wanachama na viongozi (v2.11)  /api/v1/vikundi
+//   - Wanaingia kwa namba ya simu + PIN (tarakimu 4–6). PIN ya kwanza inatumwa kwa SMS; lazima waibadilishe.
+//   - Token ina typ:'vikundi' — haikubaliwi na API ya watumishi wala ya mkulima.
+//   - Kila mwanachama anaona kikundi chake: salio, michango ya kila mmoja na matumizi yote (uwazi).
+//   - Viongozi (Mwenyekiti, Katibu, Mweka hazina): kuongeza wanachama, kuomba na kuidhinisha matumizi.
+//     Fedha zinatolewa TU viongozi wote watatu wakiidhinisha kwa PIN zao (aliyeomba anathibitisha ombi kwa PIN yake).
+// =====================================================================
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import rateLimit from 'express-rate-limit';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { db, schema } from '../db';
+import { env } from '../config/env';
+import { ah, phoneSchema, uuidParam } from '../lib/http';
+import { AppError, badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { sendNow } from '../lib/sms';
+import { D, fmt2 } from '../lib/money';
+import { lockMinutes, weakPin } from './farmer.routes';
+import {
+  abandonVikundiPayment, addMember, resendAccess, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
+  smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
+} from '../lib/vikundi';
+import { TeePayError } from '../lib/teepay';
+import { lookupEnabled, resolvePhoneName } from '../lib/name-lookup';
+
+export const vikundiRouter = Router();
+const PE = schema.vikundiPeople;
+const M = schema.vikundiMembers;
+const G = schema.vikundiGroups;
+const VP = schema.vikundiPayments;
+const X = schema.vikundiExpenses;
+type Person = typeof PE.$inferSelect;
+
+const WRONG = () => new AppError(401, 'BAD_CREDENTIALS', 'Namba ya simu au PIN si sahihi');
+const INVALID = () => new AppError(401, 'TOKEN_INVALID', 'Muda wa kuingia umeisha, tafadhali ingia tena');
+const sign = (p: Person) => jwt.sign({ sub: p.id, tv: p.tokenVersion, typ: 'vikundi' }, env.JWT_SECRET, { expiresIn: '7d' });
+const DUMMY = bcrypt.hashSync('dummy-pin-000000', 10);
+const limiter = (limit: number) => rateLimit({ windowMs: 15 * 60 * 1000, limit, skipSuccessfulRequests: true, standardHeaders: 'draft-7', legacyHeaders: false,
+  message: { error: { code: 'TOO_MANY_ATTEMPTS', message: 'Majaribio mengi. Subiri dakika 15.' } } });
+const payFail = (e: unknown) => (e instanceof TeePayError ? new AppError(502, 'PAYMENT_PROVIDER_ERROR', `Malipo: ${e.message}. Jaribu tena baada ya muda mfupi.`) : e);
+const log = (req: Request, action: string, entityId: string, after?: unknown) =>
+  db.insert(schema.auditLogs).values({ action, entity: 'VikundiPerson', entityId, after: after ?? null, ip: req.ip ?? null, userAgent: req.headers['user-agent']?.slice(0, 300) ?? null });
+
+vikundiRouter.post('/login', limiter(20), ah(async (req, res) => {
+  const b = z.object({ phone: phoneSchema, pin: z.string().regex(/^\d{4,6}$/, 'PIN ni tarakimu 4 hadi 6') }).parse(req.body);
+  const p = await db.query.vikundiPeople.findFirst({ where: eq(PE.phone, b.phone) });
+  if (!p) { await bcrypt.compare(b.pin, DUMMY); throw WRONG(); }
+  if (p.lockedUntil && p.lockedUntil > new Date()) throw new AppError(429, 'PORTAL_LOCKED', `PIN imekosewa mara nyingi. Jaribu tena baada ya dakika ${Math.ceil((p.lockedUntil.getTime() - Date.now()) / 60_000)}.`);
+  if (!(await bcrypt.compare(b.pin, p.pinHash))) {
+    const failed = p.failedPins + 1;
+    const lock = failed % 5 === 0 ? new Date(Date.now() + lockMinutes(failed) * 60_000) : null;
+    await db.update(PE).set({ failedPins: failed, ...(lock ? { lockedUntil: lock } : {}) }).where(eq(PE.id, p.id));
+    if (lock) throw new AppError(429, 'PORTAL_LOCKED', `PIN imekosewa mara nyingi. Jaribu tena baada ya dakika ${lockMinutes(failed)}.`);
+    throw WRONG();
+  }
+  const [u] = await db.update(PE).set({ failedPins: 0, lockedUntil: null, lastLoginAt: new Date() }).where(eq(PE.id, p.id)).returning();
+  await log(req, 'VIKUNDI_LOGIN', p.id);
+  res.json({ token: sign(u), mustChange: u.pinMustChange });
+}));
+
+/** PIN mpya kwa SMS kwenye namba iliyosajiliwa (jibu ni lilelile namba ikiwepo au isipokuwepo). */
+vikundiRouter.post('/forgot-pin', limiter(5), ah(async (req, res) => {
+  const { phone } = z.object({ phone: phoneSchema }).parse(req.body);
+  const p = await db.query.vikundiPeople.findFirst({ where: eq(PE.phone, phone) });
+  if (p) {
+    const pin = newPin();
+    await db.update(PE).set({ pinHash: await bcrypt.hash(pin, 10), pinMustChange: true, tokenVersion: p.tokenVersion + 1, failedPins: 0, lockedUntil: null }).where(eq(PE.id, p.id));
+    const text = `CoopLink Vikundi: PIN yako mpya ni ${pin}. Ingia cooplink.site/vikundi kwa simu ${local(phone)} na uibadilishe. Kama hukuomba, puuza.`;
+    await sendNow({ kind: 'VIKUNDI_ACCESS', phone, text, logText: text.replace(pin, '****'), referenceType: 'VikundiPerson', referenceId: p.id });
+    await log(req, 'VIKUNDI_PIN_RESET', p.id);
+  }
+  res.json({ ok: true, message: 'Kama namba hii imesajiliwa, PIN mpya imetumwa kwa SMS.' });
+}));
+
+async function vkAuth(req: Request, _res: Response, next: NextFunction) {
+  try {
+    const h = req.headers.authorization;
+    if (!h?.startsWith('Bearer ')) throw INVALID();
+    let t: jwt.JwtPayload;
+    try { t = jwt.verify(h.slice(7), env.JWT_SECRET) as jwt.JwtPayload; } catch { throw INVALID(); }
+    if (t.typ !== 'vikundi' || typeof t.sub !== 'string') throw INVALID();
+    const p = await db.query.vikundiPeople.findFirst({ where: eq(PE.id, t.sub) });
+    if (!p || p.tokenVersion !== t.tv) throw INVALID();
+    req.vkPerson = p;
+    next();
+  } catch (e) { next(e); }
+}
+vikundiRouter.use(vkAuth);
+const pinChanged = (req: Request, _res: Response, next: NextFunction) =>
+  req.vkPerson!.pinMustChange ? next(new AppError(403, 'PIN_CHANGE_REQUIRED', 'Badilisha PIN uliyotumiwa kwa SMS kwanza')) : next();
+
+/** Kiongozi anaweka namba ya simu ya mwanachama mpya -> jina linatoka usajili wa mobile money (Abliner). Viongozi tu; maombi 30 kwa dakika. */
+const lookupLimiter = rateLimit({ windowMs: 60_000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false, keyGenerator: (req) => req.vkPerson?.id ?? 'anon',
+  message: { error: { code: 'TOO_MANY_LOOKUPS', message: 'Maombi mengi ya kutafuta majina. Subiri dakika moja.' } } });
+vikundiRouter.get('/lookup-name', pinChanged, lookupLimiter, ah(async (req, res) => {
+  const { phone } = z.object({ phone: z.string().trim().min(9).max(20) }).parse(req.query);
+  const lead = await db.query.vikundiMembers.findFirst({ where: and(eq(M.personId, req.vkPerson!.id), eq(M.status, 'ACTIVE'), inArray(M.role, ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'])) });
+  if (!lead) throw forbidden('Kazi hii ni ya viongozi wa kikundi');
+  const r = await resolvePhoneName(phone);
+  const ph = local(r.phone);
+  if (r.status === 'FOUND') return res.json({ enabled: true, status: r.status, phone: ph, name: r.name, network: r.network });
+  res.json({ enabled: lookupEnabled() && r.status !== 'DISABLED', status: r.status, phone: ph });
+}));
+
+vikundiRouter.post('/change-pin', ah(async (req, res) => {
+  const b = z.object({ currentPin: z.string().regex(/^\d{4,6}$/), newPin: z.string().regex(/^\d{4,6}$/, 'PIN mpya iwe tarakimu 4 hadi 6') }).parse(req.body);
+  const p = req.vkPerson!;
+  if (!(await bcrypt.compare(b.currentPin, p.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN ya sasa si sahihi');
+  if (b.newPin === b.currentPin) throw new AppError(400, 'SAME_PIN', 'PIN mpya isiwe sawa na ya zamani');
+  if (weakPin(b.newPin)) throw new AppError(400, 'WEAK_PIN', 'PIN hii ni rahisi kubahatisha (mf. 1111 au 1234). Chagua nyingine.');
+  const [u] = await db.update(PE).set({ pinHash: await bcrypt.hash(b.newPin, 12), pinMustChange: false, tokenVersion: p.tokenVersion + 1 }).where(eq(PE.id, p.id)).returning();
+  await log(req, 'VIKUNDI_PIN_CHANGE', p.id);
+  res.json({ token: sign(u) });
+}));
+
+vikundiRouter.get('/me', ah(async (req, res) => {
+  const p = req.vkPerson!;
+  const groups = (await db.execute<Record<string, unknown>>(sql`
+    select g.id, g.code, g.name, g.type, g.status, g.join_fee as "joinFee", m.id as "memberId", m.member_no as "memberNo", m.role, m.status as "memberStatus"
+    from vikundi_members m join vikundi_groups g on g.id = m.group_id
+    where m.person_id = ${p.id} and m.status <> 'LEFT' order by g.name`)).rows;
+  res.json({ person: { name: p.name, phone: local(p.phone), mustChange: p.pinMustChange }, groups, types: VK_TYPES, roles: VK_ROLES });
+}));
+
+/** Mwanachama wa kikundi hiki (aliye hai au anayesubiri ada) — anayetumia ombi */
+async function myMembership(req: Request, groupId: string) {
+  const m = await db.query.vikundiMembers.findFirst({ where: and(eq(M.groupId, groupId), eq(M.personId, req.vkPerson!.id), inArray(M.status, ['ACTIVE', 'PENDING_FEE'])) });
+  if (!m) throw forbidden('Wewe si mwanachama wa kikundi hiki');
+  const g = (await db.query.vikundiGroups.findFirst({ where: eq(G.id, groupId) }))!;
+  return { m, g };
+}
+const leaderOnly = (m: { role: string; status: string }) => {
+  if (!isLeader(m.role)) throw forbidden('Kazi hii ni ya viongozi wa kikundi (Mwenyekiti, Katibu, Mweka hazina)');
+  if (m.status !== 'ACTIVE') throw forbidden('Lipa kwanza ada ya usajili ili uanze kazi za kiongozi');
+};
+
+vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { m, g } = await myMembership(req, id);
+  const [balance, members, expenses, mine, stats] = await Promise.all([
+    groupBalance(db, g.id), memberTotals(db, g.id),
+    db.execute(sql`select x.id, x.expense_no as "expenseNo", x.category, x.beneficiary_name as "beneficiaryName", x.amount, x.reason, x.status, x.decisions,
+      x.requested_by_member_id as "requestedByMemberId", x.created_at as "createdAt", x.approved_at as "approvedAt", x.paid_at as "paidAt", x.paid_ref as "paidRef",
+      x.payout_phone as "payoutPhone", p.name as "requestedBy"
+      from vikundi_expenses x join vikundi_members rm on rm.id = x.requested_by_member_id join vikundi_people p on p.id = rm.person_id
+      where x.group_id = ${g.id} order by x.created_at desc limit 100`),
+    db.select({ id: VP.id, kind: VP.kind, amount: VP.amount, status: VP.status, receiptNo: VP.receiptNo, paidAt: VP.paidAt, createdAt: VP.createdAt, phone: VP.phone, abandonedAt: VP.abandonedAt })
+      .from(VP).where(eq(VP.memberId, m.id)).orderBy(desc(VP.createdAt)).limit(50),
+    myStats(db, m.id),
+  ]);
+  const leader = isLeader(m.role) && m.status === 'ACTIVE';
+  res.json({
+    group: { id: g.id, code: g.code, name: g.name, type: g.type, status: g.status, description: g.description, joinFee: g.joinFee,
+      contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency, approvalsRequired: VK_APPROVALS },
+    me: { memberId: m.id, memberNo: m.memberNo, role: m.role, status: m.status, leader, joinedAt: m.joinedAt },
+    // mwanachama: mchango wa mwezi huu, jumla yake tangu ajiunge; kikundi: salio (balance)
+    myStats: stats,
+    balance,
+    // uwazi: kila mtu anaona jumla ya michango ya kila mwanachama; simu kamili inaonekana kwa viongozi tu
+    members: members.map((x) => ({ ...x, phone: leader ? local(x.phone) : `${local(x.phone).slice(0, 4)}•••${local(x.phone).slice(-2)}` })),
+    expenses: expenses.rows, myPayments: mine, categories: VK_CATEGORIES, roles: VK_ROLES,
+  });
+}));
+
+/** Kulipa: ada ya usajili au mchango (ombi la PIN kwenye simu) */
+vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional() }).parse(req.body);
+  const { m } = await myMembership(req, id);
+  const p = await requestVikundiPayment({ memberId: m.id, kind: b.kind, amount: b.amount != null ? String(b.amount) : undefined, phone: b.phone ?? req.vkPerson!.phone, byMemberId: m.id, note: b.note })
+    .catch((e) => { throw payFail(e); });
+  res.status(201).json({ payment: { id: p.id, status: p.status, amount: p.amount, phone: local(p.phone), provider: p.provider, error: p.status === 'FAILED' ? (p.statusDetail ?? 'Ombi limekataliwa na mtoa huduma') : null } });
+}));
+
+vikundiRouter.get('/payments/:id', ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const own = await db.select({ id: VP.id }).from(VP).innerJoin(M, eq(M.id, VP.memberId)).where(and(eq(VP.id, id), eq(M.personId, req.vkPerson!.id)));
+  if (!own.length) throw notFound('Malipo');
+  let p = (await db.select().from(VP).where(eq(VP.id, id)))[0];
+  if (['SENDING', 'PENDING'].includes(p.status)) { try { p = await syncVikundiPayment(id); } catch { /* bado inasubiri */ } }
+  res.json({ payment: { id: p.id, status: p.status, amount: p.amount, receiptNo: p.receiptNo, kind: p.kind, detail: p.statusDetail } });
+}));
+
+vikundiRouter.post('/payments/:id/abandon', ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const own = await db.select({ id: VP.id }).from(VP).innerJoin(M, eq(M.id, VP.memberId)).where(and(eq(VP.id, id), eq(M.personId, req.vkPerson!.id)));
+  if (!own.length) throw notFound('Malipo');
+  const p = await abandonVikundiPayment(id);
+  res.json({ payment: { id: p.id, status: p.status, abandoned: !!p.abandonedAt } });
+}));
+
+/** Kiongozi anaongeza mwanachama */
+vikundiRouter.post('/groups/:id/members', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema }).parse(req.body);
+  const { m } = await myMembership(req, id);
+  leaderOnly(m);
+  const who = await vkName(b.phone, b.name);
+  const r = await db.transaction(async (tx) => {
+    const r = await addMember(tx, { groupId: id, name: who.name, phone: b.phone, role: 'MWANACHAMA', byMemberId: m.id, verified: who.verified });
+    await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, byMember: m.memberNo }, ip: req.ip ?? null });
+    return r;
+  });
+  const d = await sendWelcome(r);
+  res.status(201).json({ member: { id: r.member.id, memberNo: r.member.memberNo, status: r.member.status }, delivery: { status: d.status, error: d.error, pin: d.pin } });
+}));
+
+/** Kiongozi anamtumia mwanachama PIN mpya kwa SMS (PIN inaonekana hapa TU SMS ikishindwa kutumwa) */
+vikundiRouter.post('/groups/:id/members/:mid/resend', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { mid } = z.object({ mid: z.string().uuid() }).parse(req.params);
+  const { m } = await myMembership(req, id);
+  leaderOnly(m);
+  const t = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, mid), eq(M.groupId, id)) });
+  if (!t || t.status === 'LEFT') throw notFound('Mwanachama');
+  if (t.id === m.id) throw badRequest('Kwa PIN yako mwenyewe tumia "Badilisha PIN" au "Umesahau PIN?"');
+  const r = await resendAccess(t.id);
+  await log(req, 'VIKUNDI_PIN_RESENT', t.id, { byMember: m.memberNo, sms: r.status });
+  res.json({ delivery: { status: r.status, error: r.error, pin: r.pin } });
+}));
+
+/** Kiongozi anaondoa mwanachama (hafutwi — anakuwa LEFT; michango yake inabaki kwenye kumbukumbu) */
+vikundiRouter.post('/groups/:id/members/:mid/leave', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { mid } = z.object({ mid: z.string().uuid() }).parse(req.params);
+  const b = z.object({ reason: z.string().trim().min(3, 'Eleza sababu').max(200) }).parse(req.body);
+  const { m } = await myMembership(req, id);
+  leaderOnly(m);
+  const t = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, mid), eq(M.groupId, id)) });
+  if (!t || t.status === 'LEFT') throw notFound('Mwanachama');
+  if (t.id === m.id) throw badRequest('Huwezi kujiondoa mwenyewe hapa. Wasiliana na CoopLink.');
+  if (isLeader(t.role)) throw badRequest('Kiongozi anaondolewa na CoopLink (Owner)');
+  await db.transaction(async (tx) => {
+    await tx.update(M).set({ status: 'LEFT', leftAt: new Date() }).where(eq(M.id, t.id));
+    await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_MEMBER_LEFT', entity: 'VikundiMember', entityId: t.id, after: { reason: b.reason, byMember: m.memberNo }, ip: req.ip ?? null });
+  });
+  res.json({ ok: true });
+}));
+
+/** Kiongozi anaomba matumizi / msaada */
+vikundiRouter.post('/groups/:id/expenses', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({
+    category: z.enum(Object.keys(VK_CATEGORIES) as [keyof typeof VK_CATEGORIES]),
+    beneficiaryMemberId: z.string().uuid().optional(),
+    beneficiaryName: z.string().trim().min(3, 'Weka jina la anayepokea').max(80),
+    payoutPhone: phoneSchema,
+    amount: z.coerce.number().int('Kiasi kiwe shilingi kamili').min(1000, 'Kiasi cha chini ni TSh 1,000'),
+    reason: z.string().trim().min(10, 'Eleza sababu kwa ufupi (angalau herufi 10)').max(400),
+    pin: z.string().regex(/^\d{4,6}$/, 'Weka PIN yako kuthibitisha ombi'),
+  }).parse(req.body);
+  const { m, g } = await myMembership(req, id);
+  leaderOnly(m);
+  if (!(await bcrypt.compare(b.pin, req.vkPerson!.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN si sahihi');
+  if (g.status !== 'ACTIVE') throw badRequest('Kikundi kimesimamishwa');
+  const out = await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from vikundi_groups where id = ${g.id} for update`);
+    if (b.beneficiaryMemberId && !(await tx.query.vikundiMembers.findFirst({ where: and(eq(M.id, b.beneficiaryMemberId), eq(M.groupId, g.id)) }))) throw badRequest('Mnufaika si mwanachama wa kikundi hiki');
+    const bal = await groupBalance(tx, g.id);
+    const pending = (await tx.execute<{ t: string }>(sql`select coalesce(sum(amount),0)::text as t from vikundi_expenses where group_id = ${g.id} and status = 'PENDING_APPROVAL'`)).rows[0].t;
+    if (D(b.amount).gt(bal.available)) throw badRequest(`Kiasi kinazidi salio linalopatikana (${tsh(bal.available)})`);
+    if (D(b.amount).plus(pending).gt(bal.available)) throw badRequest(`Kuna maombi mengine yanayosubiri (${tsh(pending)}). Salio halitoshi kwa yote — subirini yaamuliwe kwanza.`);
+    const [e] = await tx.insert(X).values({
+      groupId: g.id, expenseNo: `VKM-${String(await vkNext(tx, 'EXPENSE')).padStart(6, '0')}`, category: b.category, beneficiaryMemberId: b.beneficiaryMemberId ?? null,
+      beneficiaryName: b.beneficiaryName, payoutPhone: b.payoutPhone, amount: fmt2(b.amount), reason: b.reason, requestedByMemberId: m.id,
+      // aliyeomba amethibitisha kwa PIN yake: idhini ya kwanza kati ya tatu
+      decisions: [{ memberId: m.id, name: req.vkPerson!.name, role: m.role, decision: 'APPROVE', note: 'Ameomba', at: new Date().toISOString() }],
+    }).returning();
+    await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_EXPENSE_REQUEST', entity: 'VikundiExpense', entityId: e.id, after: { group: g.code, amount: e.amount, by: m.memberNo }, ip: req.ip ?? null });
+    await smsExpenseRequested(tx, e, g, req.vkPerson!.name);
+    return e;
+  });
+  res.status(201).json({ expense: out });
+}));
+
+/** Kiongozi mwingine anaidhinisha au kukataa (kwa PIN yake) */
+vikundiRouter.post('/expenses/:id/decide', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ decision: z.enum(['APPROVE', 'REJECT']), note: z.string().trim().max(300).optional(), pin: z.string().regex(/^\d{4,6}$/, 'Weka PIN yako kuthibitisha') }).parse(req.body);
+  if (!(await bcrypt.compare(b.pin, req.vkPerson!.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN si sahihi');
+  const out = await db.transaction(async (tx) => {
+    await tx.execute(sql`select 1 from vikundi_expenses where id = ${id} for update`);
+    const e = await tx.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
+    if (!e) throw notFound('Ombi');
+    const m = await tx.query.vikundiMembers.findFirst({ where: and(eq(M.groupId, e.groupId), eq(M.personId, req.vkPerson!.id), eq(M.status, 'ACTIVE')) });
+    if (!m) throw forbidden('Wewe si mwanachama hai wa kikundi hiki');
+    leaderOnly(m);
+    if (e.status !== 'PENDING_APPROVAL') throw conflict('Ombi hili tayari limeamuliwa');
+    const decisions = (e.decisions as { memberId: string; decision: string }[]) ?? [];
+    if (e.requestedByMemberId === m.id || decisions.some((d) => d.memberId === m.id)) throw conflict('Tayari umetoa uamuzi wako kwa ombi hili');
+    const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
+    const next = [...decisions, { memberId: m.id, name: req.vkPerson!.name, role: m.role, decision: b.decision, note: b.note ?? null, at: new Date().toISOString() }];
+    const approvals = next.filter((d) => d.decision === 'APPROVE').length;
+    let status = e.status;
+    if (b.decision === 'REJECT') status = 'REJECTED';
+    else if (approvals >= VK_APPROVALS) {
+      const bal = await groupBalance(tx, g.id);
+      if (D(e.amount).gt(bal.available)) throw badRequest(`Salio linalopatikana (${tsh(bal.available)}) halitoshi kuidhinisha ombi hili`);
+      status = 'APPROVED';
+    }
+    const [u] = await tx.update(X).set({ decisions: next, status, approvedAt: status === 'APPROVED' ? new Date() : null }).where(eq(X.id, id)).returning();
+    await tx.insert(schema.auditLogs).values({ action: `VIKUNDI_EXPENSE_${b.decision}`, entity: 'VikundiExpense', entityId: id, after: { by: m.memberNo, status }, ip: req.ip ?? null });
+    if (status === 'APPROVED') await smsExpenseApproved(tx, u, g);
+    if (status === 'REJECTED') await smsExpenseRejected(tx, u, g, req.vkPerson!.name);
+    return u;
+  });
+  res.json({ expense: out });
+}));
+
+/** Aliyeomba anaweza kuondoa ombi kabla halijaamuliwa */
+vikundiRouter.post('/expenses/:id/cancel', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const e = await db.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
+  if (!e) throw notFound('Ombi');
+  const m = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, e.requestedByMemberId), eq(M.personId, req.vkPerson!.id)) });
+  if (!m) throw forbidden('Ni aliyeomba tu anayeweza kuondoa ombi');
+  if (e.status !== 'PENDING_APPROVAL') throw conflict('Ombi hili tayari limeamuliwa');
+  await db.update(X).set({ status: 'CANCELLED' }).where(eq(X.id, id));
+  res.json({ ok: true });
+}));
