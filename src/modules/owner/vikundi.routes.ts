@@ -14,7 +14,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -95,6 +95,13 @@ ownerVikundiRouter.put('/settings', requirePermission('vikundi.manage'), ah(asyn
     await audit(tx, req, { action: 'VIKUNDI_SETTINGS', entity: 'PlatformSetting', entityId: null, before, after: b });
   });
   res.json(b);
+}));
+
+/** SMS za vikundi zilizoshindwa (risiti, taarifa) zinatumwa tena */
+ownerVikundiRouter.post('/sms/retry', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const n = await retryFailedVikundiSms();
+  await audit(db, req, { action: 'VIKUNDI_SMS_RETRY', entity: 'SmsLog', after: { requeued: n } });
+  res.json({ requeued: n });
 }));
 
 ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req, res) => {

@@ -367,4 +367,16 @@ test('Mwenyekiti anamlipia mwanachama ada ya usajili na mchango; wengine hawawez
   const od2 = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
   assert.ok(od2.smsHealth.disabled.some((x: any) => x.kind === 'VIKUNDI_CONTRIB_ALL'), 'aina iliyozimwa inaonyeshwa');
   assert.equal((await call('PUT', '/api/v1/owner/sms/events', owner, { events: { VIKUNDI_CONTRIB_ALL: true }, confirmPassword: 'OwnerPass2026' })).status, 200);
+  // SMS iliyoshindwa (mf. ndefu kuliko herufi 160 kabla ya marekebisho) inatumwa tena, ikigawanywa
+  const longText = `Kikundi: ${'ujumbe mrefu '.repeat(20)}`.trim();
+  const [fl] = (await db.execute<{ id: string }>(sql`insert into sms_logs (phone, message, status, kind, error, segments, attempts, reference_type, reference_id)
+    values (${L.KATIBU}, ${longText}, 'FAILED', 'VIKUNDI_RECEIPT', 'invalid_message: The message must contain 1 to 160 characters. (HTTP 422)', 2, 2, 'VikundiPayment', ${c.id}) returning id`)).rows;
+  const hb = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body.smsHealth;
+  assert.ok(hb.retryable >= 1 && hb.errors.some((e: any) => /160 characters/.test(e.error)));
+  const rt = await call('POST', '/api/v1/owner/vikundi/sms/retry', owner);
+  assert.ok(rt.body.requeued >= 1);
+  await flushSms();
+  const after = (await db.execute<{ status: string }>(sql`select status from sms_logs where id = ${fl.id}`)).rows[0];
+  assert.equal(after.status, 'SENT', 'imetumwa tena');
+  assert.equal(splitSms(longText).length, 2, 'kwa AstraCall halisi inagawanywa sehemu mbili');
 });

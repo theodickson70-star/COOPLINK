@@ -190,6 +190,15 @@ export async function resendAccess(memberId: string, o: { screen?: boolean } = {
   return { ...d, member: m, phone: person.phone };
 }
 
+/** SMS za vikundi zinazoweza kutumwa tena (hazina siri). VIKUNDI_ACCESS haimo: PIN yake imefichwa kwenye kumbukumbu — tumia "PIN mpya". */
+const RETRY_KINDS = ['VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'] as const;
+/** Owner: SMS za vikundi zilizoshindwa (siku 7) zinarudishwa kwenye foleni na kutumwa tena (ujumbe mrefu unagawanywa) */
+export async function retryFailedVikundiSms() {
+  const r = await db.execute<{ id: string }>(sql`update sms_logs set status = 'QUEUED', error = null, send_after = null, updated_at = now()
+    where kind in (${sql.join(RETRY_KINDS.map((k) => sql`${k}`), sql`, `)}) and status = 'FAILED' and created_at > now() - interval '7 days' returning id`);
+  scheduleFlush(200);
+  return r.rows.length;
+}
 const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'] as const;
 /**
  * Afya ya SMS za vikundi (Owner): swichi kuu, aina zilizozimwa, mtoa huduma, na SMS za karibuni (zilizosubiri / zilizoshindwa na sababu).
@@ -211,8 +220,10 @@ export async function vikundiSmsHealth(groupId?: string) {
     select error, count(*)::int as n, max(created_at) as last from sms_logs
     where kind in (${kinds}) and status in ('FAILED', 'SKIPPED') and error is not null and created_at > now() - interval '7 days' ${scope}
     group by error order by max(created_at) desc limit 5`)).rows;
+  const [rt] = (await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind in (${sql.join(RETRY_KINDS.map((k) => sql`${k}`), sql`, `)})
+    and status = 'FAILED' and created_at > now() - interval '7 days' ${scope}`)).rows;
   return {
-    mainSwitch: !!sw.sms, provider: smsProvider(),
+    mainSwitch: !!sw.sms, provider: smsProvider(), retryable: rt.n,
     disabled: VK_KINDS.filter((k) => !ev[k]).map((k) => ({ kind: k, label: SMS_KINDS[k].label })),
     last7Days: c, errors,
   };

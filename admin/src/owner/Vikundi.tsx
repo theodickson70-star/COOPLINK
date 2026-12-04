@@ -46,7 +46,7 @@ export function OwnerVikundi() {
         {has('vikundi.manage') && <Button onClick={() => setCreate(true)}>+ Fungua kikundi</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
-      <SmsHealth h={d.data.smsHealth} onFixed={() => { setOk('SMS za vikundi zimewashwa'); d.reload(); }} />
+      <SmsHealth h={d.data.smsHealth} onFixed={(m) => { setOk(m ?? 'SMS za vikundi zimewashwa'); d.reload(); }} />
       <div className="grid grid-4">
         <Stat label="Vikundi" value={d.data.groups.length} icon="members" />
         <Stat label="Michango iliyopokelewa" value={money(t.contributions)} hint="Fedha za vikundi (si za CoopLink)" tone="green" />
@@ -212,7 +212,7 @@ export function OwnerVikundiDetail() {
         {has('vikundi.manage') && <Button variant={g.status === 'ACTIVE' ? 'danger' : 'primary'} onClick={() => setStatus(true)}>{g.status === 'ACTIVE' ? 'Simamisha' : 'Washa tena'}</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
-      <SmsHealth h={d.data.smsHealth} group onFixed={() => { setOk('SMS za vikundi zimewashwa'); d.reload(); }} />
+      <SmsHealth h={d.data.smsHealth} group onFixed={(m) => { setOk(m ?? 'SMS za vikundi zimewashwa'); d.reload(); }} />
       {pinFor && <ResendPin m={pinFor} onClose={() => setPinFor(null)} onDone={(msg) => { setPinFor(null); setOk(msg); d.reload(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa: {g.statusReason}. Michango na maombi mapya hayapokelewi.</Alert>}
       <div className="grid grid-4">
@@ -283,10 +283,11 @@ function AddMember({ groupId, onClose, onDone }: { groupId: string; onClose: () 
 }
 
 /** Kwa nini SMS za vikundi hazifiki: swichi, aina zilizozimwa, mtoa huduma, makosa ya karibuni */
-function SmsHealth({ h, group, onFixed }: { h?: Row; group?: boolean; onFixed?: () => void }) {
+function SmsHealth({ h, group, onFixed }: { h?: Row; group?: boolean; onFixed?: (msg?: string) => void }) {
   const { has } = useAuth();
   const [pw, setPw] = useState('');
   const act = useAction();
+  const retry = useAction();
   if (!h) return null;
   const enable = async () => {
     const r = await act.run(() => api('/owner/sms/events', { method: 'PUT', body: { events: Object.fromEntries((h.disabled as Row[]).map((x) => [x.kind, true])), confirmPassword: pw } }));
@@ -304,7 +305,10 @@ function SmsHealth({ h, group, onFixed }: { h?: Row; group?: boolean; onFixed?: 
           <input className="input" type="password" placeholder="Nenosiri lako" value={pw} onChange={(e) => setPw(e.target.value)} style={{ maxWidth: 220 }} />
           <Button size="sm" busy={act.busy} disabled={!pw} onClick={enable}>Washa SMS zote za vikundi</Button>{act.error && <span style={{ color: 'var(--danger, #b42318)' }}>{act.error}</span>}</span>
           : <> Mwombe Owner aziwashe kwenye SMS Center.</>}</Alert>}
-      {h.errors.length > 0 && <Alert>SMS {group ? 'za kikundi hiki ' : 'za vikundi '}zilizoshindwa (siku 7): {h.errors.map((e: Row) => `${e.error} (mara ${e.n})`).join(' · ')}</Alert>}
+      {h.errors.length > 0 && <Alert>SMS {group ? 'za kikundi hiki ' : 'za vikundi '}zilizoshindwa (siku 7): {h.errors.map((e: Row) => `${e.error} (mara ${e.n}, mwisho ${dateTime(e.last)})`).join(' · ')}
+        {h.retryable > 0 && has('vikundi.manage') && <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          <Button size="sm" busy={retry.busy} onClick={async () => { const r = await retry.run(() => api<{ requeued: number }>('/owner/vikundi/sms/retry', { method: 'POST' })); if (r) onFixed?.(`SMS ${r.requeued} zimerudishwa kwenye foleni na zinatumwa tena`); }}>Tuma tena SMS {h.retryable} zilizoshindwa</Button>
+          <span className="muted" style={{ fontSize: 12 }}>Risiti na taarifa tu. SMS za PIN zitumwe kwa kitufe "PIN mpya" cha mwanachama.</span></span>}</Alert>}
       {c.queued > 0 && <Alert kind="warn">SMS {c.queued} ziko kwenye foleni na bado hazijatumwa. Zinatumwa ndani ya dakika moja; zikibaki, angalia SMS Center.</Alert>}
       {c.waiting > 0 && <Alert kind="warn">SMS {c.waiting} zinasubiri asubuhi (saa za utulivu, usiku) — zitatumwa zenyewe.</Alert>}
     </div>
