@@ -217,7 +217,7 @@ async function sendCreate(p: VPay): Promise<{ p: VPay; definitive: boolean }> {
 }
 
 /** Mwanachama anaomba kulipa: ombi la PIN linatumwa kwenye simu (yake au nyingine). */
-export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_FEE' | 'CONTRIBUTION'; amount?: string; phone: string; byMemberId: string; note?: string }) {
+export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_FEE' | 'CONTRIBUTION'; amount?: string; phone: string; byMemberId: string; note?: string; payerName?: string }) {
   if (!anyProvider()) throw badRequest('Malipo kwa simu bado hayajawashwa na CoopLink. Jaribu tena baadaye.');
   if (!(await getSetting('switches')).mobilePayments) throw badRequest('Malipo kwa simu yamesitishwa kwa muda na CoopLink. Jaribu tena baadaye.');
   const m = await db.query.vikundiMembers.findFirst({ where: eq(M.id, o.memberId) });
@@ -230,7 +230,7 @@ export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_F
     if (m.status !== 'PENDING_FEE') throw conflict('Ada ya usajili tayari imelipwa');
     amount = fmt2(g.joinFee);
   } else {
-    if (m.status !== 'ACTIVE') throw badRequest(m.status === 'PENDING_FEE' ? `Lipa kwanza ada ya usajili (${tsh(g.joinFee)})` : 'Uanachama wako haupo hai');
+    if (m.status !== 'ACTIVE') throw badRequest(m.status === 'PENDING_FEE' ? `Ada ya usajili (${tsh(g.joinFee)}) ilipwe kwanza` : 'Uanachama huu haupo hai');
     const a = D(o.amount ?? 0);
     if (!a.isFinite() || a.lt(500) || a.gt(5_000_000) || !a.isInteger()) throw badRequest('Kiasi cha mchango kiwe shilingi kamili kati ya TSh 500 na TSh 5,000,000');
     amount = fmt2(a);
@@ -241,11 +241,12 @@ export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_F
   }
   const order = await providerOrder(last ?? null, 'ABLINER');
   if (!order.length) throw badRequest('Malipo kwa simu hayapatikani kwa sasa');
-  const payer = { phone: o.phone, name: person.name, email: `vikundi+${m.memberNo.toLowerCase()}@cooplink.site` };
+  const payerName = o.payerName ?? person.name;
+  const payer = { phone: o.phone, name: payerName, email: `vikundi+${m.memberNo.toLowerCase()}@cooplink.site` };
   const desc = `COOPLINK VIKUNDI ${o.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'} - ${g.name} (${m.memberNo})`;
   const create = async (provider: Provider) => {
     const id = randomUUID(); const key = `cooplink_vk_${id.replace(/-/g, '')}`;
-    const [p] = await db.insert(VP).values({ id, groupId: g.id, memberId: m.id, kind: o.kind, amount, provider, phone: o.phone, payerName: person.name,
+    const [p] = await db.insert(VP).values({ id, groupId: g.id, memberId: m.id, kind: o.kind, amount, provider, phone: o.phone, payerName,
       idempotencyKey: key, request: buildRequest(provider, amount, payer, desc, key), note: o.note?.slice(0, 200) ?? null, createdByMemberId: o.byMemberId }).returning();
     return p;
   };
@@ -292,12 +293,14 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
     await tx.insert(schema.auditLogs).values({ action: cur.kind === 'JOIN_FEE' ? 'VIKUNDI_JOIN_FEE_PAID' : 'VIKUNDI_CONTRIBUTION_PAID', entity: 'VikundiPayment', entityId: cur.id,
       after: { groupId: g.id, memberNo: m.memberNo, amount, receiptNo, provider: cur.provider, reference: u.reference } });
     const first = person.name.split(' ')[0];
+    // Mwenyekiti amemlipia: mwanachama anajulishwa nani amelipa
+    const by = cur.createdByMemberId && cur.createdByMemberId !== m.id && cur.payerName ? ` na ${cur.payerName.split(' ')[0]}` : '';
     if (cur.kind === 'JOIN_FEE') {
-      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, ada ${tsh(amount)} imepokelewa, risiti ${receiptNo}. Sasa ni mwanachama hai ${m.memberNo}. Karibu!`), u.id);
+      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, ada ${tsh(amount)} imelipwa${by}, risiti ${receiptNo}. Sasa ni mwanachama hai ${m.memberNo}. Karibu!`), u.id);
     } else {
       const bal = await groupBalance(tx, g.id);
       const mine = (await tx.execute<{ t: string }>(sql`select coalesce(sum(amount),0)::text as t from vikundi_payments where member_id = ${m.id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows[0].t;
-      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, mchango ${tsh(amount)} umepokelewa, risiti ${receiptNo}. Jumla yako ${tsh(mine)}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
+      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, mchango ${tsh(amount)} umelipwa${by}, risiti ${receiptNo}. Jumla yako ${tsh(mine)}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
     }
     return u;
   });

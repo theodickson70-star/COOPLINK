@@ -11,7 +11,7 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import rateLimit from 'express-rate-limit';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import { db, schema } from '../db';
 import { env } from '../config/env';
 import { ah, phoneSchema, uuidParam } from '../lib/http';
@@ -168,16 +168,32 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
 /** Kulipa: ada ya usajili au mchango (ombi la PIN kwenye simu) */
 vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional() }).parse(req.body);
+  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional(),
+    forMemberId: z.string().uuid().optional() }).parse(req.body);
   const { m } = await myMembership(req, id);
-  const p = await requestVikundiPayment({ memberId: m.id, kind: b.kind, amount: b.amount != null ? String(b.amount) : undefined, phone: b.phone ?? req.vkPerson!.phone, byMemberId: m.id, note: b.note })
+  // Mwenyekiti anaweza kumlipia mwanachama ada ya usajili au mchango (kwa simu yake); malipo yanahesabiwa kwa mwanachama huyo
+  let target = m.id;
+  if (b.forMemberId && b.forMemberId !== m.id) {
+    if (m.role !== 'MWENYEKITI' || m.status !== 'ACTIVE') throw forbidden('Ni Mwenyekiti tu anayeweza kumlipia mwanachama');
+    const t = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, b.forMemberId), eq(M.groupId, id), inArray(M.status, ['ACTIVE', 'PENDING_FEE'])) });
+    if (!t) throw notFound('Mwanachama');
+    target = t.id;
+  }
+  const p = await requestVikundiPayment({ memberId: target, kind: b.kind, amount: b.amount != null ? String(b.amount) : undefined, phone: b.phone ?? req.vkPerson!.phone, byMemberId: m.id, note: b.note,
+    payerName: target !== m.id ? req.vkPerson!.name : undefined })
     .catch((e) => { throw payFail(e); });
   res.status(201).json({ payment: { id: p.id, status: p.status, amount: p.amount, phone: local(p.phone), provider: p.provider, error: p.status === 'FAILED' ? (p.statusDetail ?? 'Ombi limekataliwa na mtoa huduma') : null } });
 }));
 
+/** Malipo ni yangu (mimi ndiye mwanachama) au nimeyaanzisha (Mwenyekiti alimlipia mwanachama) */
+async function mineOrPaidByMe(req: Request, id: string) {
+  const mine = db.select({ id: M.id }).from(M).where(eq(M.personId, req.vkPerson!.id));
+  return db.select({ id: VP.id }).from(VP).where(and(eq(VP.id, id), or(inArray(VP.memberId, mine), inArray(VP.createdByMemberId, mine))));
+}
+
 vikundiRouter.get('/payments/:id', ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const own = await db.select({ id: VP.id }).from(VP).innerJoin(M, eq(M.id, VP.memberId)).where(and(eq(VP.id, id), eq(M.personId, req.vkPerson!.id)));
+  const own = await mineOrPaidByMe(req, id);
   if (!own.length) throw notFound('Malipo');
   let p = (await db.select().from(VP).where(eq(VP.id, id)))[0];
   if (['SENDING', 'PENDING'].includes(p.status)) { try { p = await syncVikundiPayment(id); } catch { /* bado inasubiri */ } }
@@ -186,7 +202,7 @@ vikundiRouter.get('/payments/:id', ah(async (req, res) => {
 
 vikundiRouter.post('/payments/:id/abandon', ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const own = await db.select({ id: VP.id }).from(VP).innerJoin(M, eq(M.id, VP.memberId)).where(and(eq(VP.id, id), eq(M.personId, req.vkPerson!.id)));
+  const own = await mineOrPaidByMe(req, id);
   if (!own.length) throw notFound('Malipo');
   const p = await abandonVikundiPayment(id);
   res.json({ payment: { id: p.id, status: p.status, abandoned: !!p.abandonedAt } });

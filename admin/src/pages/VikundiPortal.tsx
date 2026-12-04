@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { LogoMark, Wordmark } from '../components/Logo';
 import { Alert, Button, Loading } from '../components/ui';
 import { date, dateTime, tsh } from '../lib/format';
-import { LegalLinks } from '../components/LegalLinks';
 import { PhoneNameFields, type LookupRes } from '../components/PhoneName';
 
 const MONTHS = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
@@ -68,7 +67,6 @@ export function VikundiPortal() {
           : groupId ? <GroupHome id={groupId} me={me} onBack={me.groups.length > 1 ? () => setGroupId(null) : undefined} onExpired={logout} onReload={load} />
           : <Groups me={me} onPick={setGroupId} />)}
       </main>
-      <footer className="fp-foot"><LegalLinks /></footer>
     </div>
   );
 }
@@ -153,6 +151,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   const [err, setErr] = useState<string | null>(null);
   const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin'>('home');
   const [payKind, setPayKind] = useState<'JOIN_FEE' | 'CONTRIBUTION'>('CONTRIBUTION');
+  const [payFor, setPayFor] = useState<Row | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const load = useCallback(() => {
     vapi<Row>(`/groups/${id}`).then(setD).catch((e: VkError) => { if (e.status === 401) onExpired(e.message); else setErr(e.message); });
@@ -167,7 +166,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   const freq = g.contributionAmount ? `Kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' ';
   const done = (msg: string) => { setOk(msg); setView('home'); load(); onReload(); };
   if (view === 'pin') return <ChangePin onDone={() => done('PIN imebadilishwa')} onCancel={() => setView('home')} />;
-  if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} onClose={() => setView('home')} onDone={(m) => done(m)} />;
+  if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} forMember={payFor} onClose={() => { setPayFor(null); setView('home'); }} onDone={(m) => { setPayFor(null); done(m); }} />;
   if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
   if (view === 'request') return <RequestHelp g={g} members={d.members} available={b.available} onClose={() => setView('home')} onDone={done} />;
   return (
@@ -184,7 +183,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         <div className="card fp-card vk-fee">
           <strong>Karibu! Hatua moja tu imebaki</strong>
           <p>Lipa ada ya usajili ya <b>{tsh(g.joinFee)}</b> mara moja kwa simu ili uanze kuchangia na kuona taarifa zote za kikundi.</p>
-          <Button onClick={() => { setPayKind('JOIN_FEE'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Lipa ada ya usajili</Button>
+          <Button onClick={() => { setPayFor(null); setPayKind('JOIN_FEE'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Lipa ada ya usajili</Button>
         </div>
       ) : (
         <>
@@ -197,7 +196,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
             <div><span>Jumla yangu tangu nijiunge</span><strong>{tsh(st.total)}</strong><small>{mine.joinedAt ? `Tangu ${date(mine.joinedAt)}` : ''}{st.count ? ` · mara ${st.count}` : ''}</small></div>
           </div>
           <div className="vk-actions">
-            <Button onClick={() => { setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
+            <Button onClick={() => { setPayFor(null); setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
             {mine.leader && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Omba msaada</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
           </div>
@@ -209,7 +208,8 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
           <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>)}
       </div>
       {view === 'home' && <MyPayments rows={d.myPayments} />}
-      {view === 'members' && <Members rows={d.members} me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)} />}
+      {view === 'members' && <Members rows={d.members} me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)}
+        onPayFor={mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && g.status === 'ACTIVE' ? (x) => { setPayFor(x); setPayKind(x.status === 'PENDING_FEE' ? 'JOIN_FEE' : 'CONTRIBUTION'); setView('pay'); } : undefined} />}
       {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
       <div className="fp-actions"><Button variant="ghost" onClick={() => setView('pin')}>Badilisha PIN</Button></div>
     </div>
@@ -229,7 +229,7 @@ function MyPayments({ rows }: { rows: Row[] }) {
   );
 }
 
-function Members({ rows, me, gid, onMsg }: { rows: Row[]; me: string; gid: string | null; onMsg: (m: string) => void }) {
+function Members({ rows, me, gid, onMsg, onPayFor }: { rows: Row[]; me: string; gid: string | null; onMsg: (m: string) => void; onPayFor?: (m: Row) => void }) {
   const max = Math.max(1, ...rows.map((r) => Number(r.total)));
   const [busy, setBusy] = useState<string | null>(null);
   const resend = async (m: Row) => {
@@ -246,6 +246,7 @@ function Members({ rows, me, gid, onMsg }: { rows: Row[]; me: string; gid: strin
         <div><strong>{m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
           <i className="vk-bar"><b style={{ width: `${(Number(m.total) / max) * 100}%` }} /></i></div>
         <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small>
+          {onPayFor && m.id !== me && ['ACTIVE', 'PENDING_FEE'].includes(m.status) && <button type="button" className="vk-link" onClick={() => onPayFor(m)}>{m.status === 'PENDING_FEE' ? 'Mlipie ada' : 'Mlipie mchango'}</button>}
           {gid && m.id !== me && <button type="button" className="vk-link" disabled={busy === m.id} onClick={() => resend(m)}>{busy === m.id ? 'Inatuma…' : 'Tuma PIN upya'}</button>}</div>
       </div>
     ))}</div>
@@ -296,7 +297,7 @@ function Decide({ id, onDone, onCancel }: { id: string; onDone: (m: string) => v
 }
 
 /** Malipo kwa simu: ombi la PIN linatumwa, ukurasa unasubiri jibu (sekunde 3 kila mara, hadi dakika 3) */
-function PayFlow({ g, kind, phone, onClose, onDone }: { g: Row; kind: 'JOIN_FEE' | 'CONTRIBUTION'; phone: string; onClose: () => void; onDone: (m: string) => void }) {
+function PayFlow({ g, kind, phone, forMember, onClose, onDone }: { g: Row; kind: 'JOIN_FEE' | 'CONTRIBUTION'; phone: string; forMember?: Row | null; onClose: () => void; onDone: (m: string) => void }) {
   const [amount, setAmount] = useState(kind === 'JOIN_FEE' ? String(Number(g.joinFee)) : g.contributionAmount ? String(Number(g.contributionAmount)) : '');
   const [ph, setPh] = useState(phone);
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
@@ -310,10 +311,14 @@ function PayFlow({ g, kind, phone, onClose, onDone }: { g: Row; kind: 'JOIN_FEE'
     }, 3000);
     return () => clearTimeout(t);
   }, [pay]);
-  useEffect(() => { if (pay?.status === 'SUCCEEDED') onDone(kind === 'JOIN_FEE' ? `Ada ya usajili imepokelewa (${pay.receiptNo}). Karibu kikundini!` : `Mchango wa ${tsh(pay.amount)} umepokelewa (${pay.receiptNo}). Asante!`); }, [pay, kind, onDone]);
+  useEffect(() => {
+    if (pay?.status !== 'SUCCEEDED') return;
+    if (forMember) onDone(`${kind === 'JOIN_FEE' ? 'Ada ya usajili' : `Mchango wa ${tsh(pay.amount)}`} ya ${forMember.name} imepokelewa (${pay.receiptNo}). Amejulishwa kwa SMS.`);
+    else onDone(kind === 'JOIN_FEE' ? `Ada ya usajili imepokelewa (${pay.receiptNo}). Karibu kikundini!` : `Mchango wa ${tsh(pay.amount)} umepokelewa (${pay.receiptNo}). Asante!`);
+  }, [pay, kind, onDone, forMember]);
   const start = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true); tries.current = 0;
-    try { const r = await vapi<{ payment: Row }>(`/groups/${g.id}/pay`, { method: 'POST', body: { kind, amount: kind === 'CONTRIBUTION' ? Number(amount) : undefined, phone: ph } });
+    try { const r = await vapi<{ payment: Row }>(`/groups/${g.id}/pay`, { method: 'POST', body: { kind, amount: kind === 'CONTRIBUTION' ? Number(amount) : undefined, phone: ph, forMemberId: forMember?.id } });
       if (r.payment.status === 'FAILED') setErr(r.payment.error ?? 'Ombi limekataliwa. Jaribu tena.'); else setPay(r.payment); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
@@ -322,6 +327,7 @@ function PayFlow({ g, kind, phone, onClose, onDone }: { g: Row; kind: 'JOIN_FEE'
     <form className="card fp-card fp-login" onSubmit={start}>
       <h1>{kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Changia kikundi'}</h1>
       <p className="muted">{g.name}</p>
+      {forMember && <div className="fp-balance"><span>Unamlipia</span><strong style={{ fontSize: 22 }}>{forMember.name}</strong><small>{forMember.memberNo ?? ''} · malipo yatahesabiwa kwake na atapata SMS ya risiti</small></div>}
       {waiting ? (
         <div className="vk-wait">
           <div className="vk-spin" aria-hidden="true" />
