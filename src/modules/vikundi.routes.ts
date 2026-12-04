@@ -20,7 +20,7 @@ import { scheduleFlush, sendNow } from '../lib/sms';
 import { D, fmt2 } from '../lib/money';
 import { lockMinutes, weakPin } from './farmer.routes';
 import {
-  abandonVikundiPayment, addMember, resendAccess, smsNewMember, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
+  abandonVikundiPayment, addMember, eatMonth, fineDeadline, lateMembers, monthLabel, resendAccess, smsFine, smsNewMember, unpaidFines, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
   smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
 } from '../lib/vikundi';
 import { TeePayError } from '../lib/teepay';
@@ -32,6 +32,7 @@ const M = schema.vikundiMembers;
 const G = schema.vikundiGroups;
 const VP = schema.vikundiPayments;
 const X = schema.vikundiExpenses;
+const FN = schema.vikundiFines;
 type Person = typeof PE.$inferSelect;
 
 const WRONG = () => new AppError(401, 'BAD_CREDENTIALS', 'Namba ya simu au PIN si sahihi');
@@ -158,6 +159,9 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
     me: { memberId: m.id, memberNo: m.memberNo, role: m.role, status: m.status, leader, joinedAt: m.joinedAt },
     // mwanachama: mchango wa mwezi huu, jumla yake tangu ajiunge; kikundi: salio (balance)
     myStats: stats,
+    // faini: kanuni ya kikundi na faini zangu ambazo hazijalipwa
+    fineRule: g.fineDueDay ? { dueDay: g.fineDueDay, amount: g.fineAmount } : null,
+    myFines: await unpaidFines(m.id),
     balance,
     // uwazi: kila mtu anaona jumla ya michango ya kila mwanachama; simu kamili inaonekana kwa viongozi tu
     members: members.map((x) => ({ ...x, phone: leader ? local(x.phone) : `${local(x.phone).slice(0, 4)}•••${local(x.phone).slice(-2)}` })),
@@ -168,8 +172,8 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
 /** Kulipa: ada ya usajili au mchango (ombi la PIN kwenye simu) */
 vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional(),
-    forMemberId: z.string().uuid().optional() }).parse(req.body);
+  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION', 'FINE']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional(),
+    forMemberId: z.string().uuid().optional(), fineId: z.string().uuid().optional() }).parse(req.body);
   const { m } = await myMembership(req, id);
   // Mwenyekiti anaweza kumlipia mwanachama ada ya usajili au mchango (kwa simu yake); malipo yanahesabiwa kwa mwanachama huyo
   let target = m.id;
@@ -180,9 +184,101 @@ vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
     target = t.id;
   }
   const p = await requestVikundiPayment({ memberId: target, kind: b.kind, amount: b.amount != null ? String(b.amount) : undefined, phone: b.phone ?? req.vkPerson!.phone, byMemberId: m.id, note: b.note,
-    payerName: target !== m.id ? req.vkPerson!.name : undefined })
+    payerName: target !== m.id ? req.vkPerson!.name : undefined, fineId: b.fineId })
     .catch((e) => { throw payFail(e); });
   res.status(201).json({ payment: { id: p.id, status: p.status, amount: p.amount, phone: local(p.phone), provider: p.provider, error: p.status === 'FAILED' ? (p.statusDetail ?? 'Ombi limekataliwa na mtoa huduma') : null } });
+}));
+
+// ------------------------------ FAINI ZA KUCHELEWA (Mwenyekiti) ------------------------------
+async function chairWithPin(req: Request, id: string, pin: string) {
+  const r = await myMembership(req, id);
+  if (r.m.role !== 'MWENYEKITI' || r.m.status !== 'ACTIVE') throw forbidden('Faini zinasimamiwa na Mwenyekiti wa kikundi');
+  if (!(await bcrypt.compare(pin, req.vkPerson!.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN si sahihi');
+  return r;
+}
+const pinField = z.string().regex(/^\d{4,6}$/, 'Weka PIN yako kuthibitisha');
+
+/** Kanuni ya faini iliyokubaliwa na wanachama: mchango wa mwezi ulipwe kufikia tarehe X; faini TSh Y. Wanachama wote wanajulishwa. */
+vikundiRouter.put('/groups/:id/fine-rule', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ dueDay: z.coerce.number().int().min(1, 'Tarehe iwe 1 hadi 28').max(28, 'Tarehe iwe 1 hadi 28'),
+    amount: z.coerce.number().int('Faini iwe shilingi kamili').min(500, 'Faini isipungue TSh 500').max(1_000_000), pin: pinField }).parse(req.body);
+  const { m, g } = await chairWithPin(req, id, b.pin);
+  const [u] = await db.transaction(async (tx) => {
+    const r = await tx.update(G).set({ fineDueDay: b.dueDay, fineAmount: fmt2(b.amount), fineSetAt: new Date(), fineSetByMemberId: m.id, updatedAt: new Date() }).where(eq(G.id, g.id)).returning();
+    const phones = (await tx.execute<{ phone: string }>(sql`select p.phone from vikundi_members x join vikundi_people p on p.id = x.person_id where x.group_id = ${g.id} and x.status = 'ACTIVE'`)).rows.map((x) => x.phone);
+    await smsFine(tx, phones, g.name, `Kanuni ya faini: mchango wa kila mwezi ulipwe kufikia tarehe ${b.dueDay}. Atakayechelewa atatozwa faini ${tsh(b.amount)}.`, g.id);
+    return r;
+  });
+  scheduleFlush(300);
+  await log(req, 'VIKUNDI_FINE_RULE_SET', g.id, { dueDay: b.dueDay, amount: b.amount, before: { dueDay: g.fineDueDay, amount: g.fineAmount } });
+  res.json({ fineRule: { dueDay: u.fineDueDay, amount: u.fineAmount } });
+}));
+
+/** Waliochelewa mchango wa mwezi + faini zote za kikundi */
+vikundiRouter.get('/groups/:id/fines', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { period } = z.object({ period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() }).parse(req.query);
+  const { m } = await myMembership(req, id);
+  if (m.role !== 'MWENYEKITI' || m.status !== 'ACTIVE') throw forbidden('Faini zinasimamiwa na Mwenyekiti wa kikundi');
+  const late = await lateMembers(id, period ?? eatMonth());
+  const fines = (await db.execute(sql`select f.id, f.member_id as "memberId", f.period, f.amount, f.status, f.reason, f.created_at as "createdAt", f.paid_at as "paidAt", f.waive_reason as "waiveReason",
+      m.member_no as "memberNo", p.name from vikundi_fines f join vikundi_members m on m.id = f.member_id join vikundi_people p on p.id = m.person_id
+      where f.group_id = ${id} order by f.created_at desc limit 300`)).rows as Record<string, string>[];
+  const t = (st: string) => fmt2(fines.filter((f) => f.status === st).reduce((a, f) => a.plus(f.amount), D(0)));
+  res.json({ ...late, fines: fines.map((f) => ({ ...f, amount: fmt2(f.amount), label: monthLabel(f.period) })), totals: { unpaid: t('UNPAID'), paid: t('PAID'), waived: t('WAIVED') } });
+}));
+
+/** Mwenyekiti anaweka faini kwa waliochelewa (baada ya tarehe ya mwisho kupita). Kila mmoja anajulishwa kwa SMS. */
+vikundiRouter.post('/groups/:id/fines', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/), memberIds: z.array(z.string().uuid()).min(1).max(500),
+    amount: z.coerce.number().int().min(500).max(1_000_000).optional(), reason: z.string().trim().max(200).optional(), pin: pinField }).parse(req.body);
+  const { m, g } = await chairWithPin(req, id, b.pin);
+  if (!g.fineDueDay || !g.fineAmount) throw badRequest('Weka kwanza kanuni ya faini (tarehe ya mwisho na kiasi)');
+  if (Date.now() < fineDeadline(b.period, g.fineDueDay).getTime()) throw badRequest(`Tarehe ya mwisho ya ${monthLabel(b.period)} (tarehe ${g.fineDueDay}) bado haijapita`);
+  const late = await lateMembers(id, b.period);
+  if (!late.configured) throw badRequest('Weka kwanza kanuni ya faini');
+  const amount = fmt2(b.amount ?? g.fineAmount);
+  const pick = late.late.filter((x) => b.memberIds.includes(x.id) && !x.fine);
+  if (!pick.length) throw badRequest('Hakuna mwanachama aliyechaguliwa anayestahili faini (huenda hakuchelewa au tayari ana faini ya mwezi huu)');
+  const created = await db.transaction(async (tx) => {
+    const out = [];
+    for (const x of pick) {
+      const [f] = await tx.insert(FN).values({ groupId: id, memberId: x.id, period: b.period, amount, reason: b.reason ?? null, imposedByMemberId: m.id })
+        .onConflictDoNothing().returning();
+      if (!f) continue;
+      out.push(f);
+      const phone = (await tx.execute<{ phone: string }>(sql`select p.phone from vikundi_members x join vikundi_people p on p.id = x.person_id where x.id = ${x.id}`)).rows[0].phone;
+      await smsFine(tx, phone, g.name, `${x.name.split(' ')[0]}, umetozwa faini ${tsh(amount)} kwa kuchelewa mchango wa ${monthLabel(b.period)}. Lipa kwenye cooplink.site/vikundi`, f.id);
+    }
+    return out;
+  });
+  scheduleFlush(300);
+  await log(req, 'VIKUNDI_FINES_IMPOSED', id, { period: b.period, amount, count: created.length, members: pick.map((x) => x.memberNo) });
+  res.status(201).json({ created: created.length, skipped: b.memberIds.length - created.length });
+}));
+
+/** Mwenyekiti anafuta faini ambayo haijalipwa (kwa sababu) */
+vikundiRouter.post('/fines/:id/waive', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ reason: z.string().trim().min(3, 'Eleza sababu ya kufuta faini').max(200), pin: pinField }).parse(req.body);
+  const f = await db.query.vikundiFines.findFirst({ where: eq(FN.id, id) });
+  if (!f) throw notFound('Faini');
+  const { m, g } = await chairWithPin(req, f.groupId, b.pin);
+  if (f.status !== 'UNPAID') throw conflict(f.status === 'PAID' ? 'Faini hii imeshalipwa — haiwezi kufutwa' : 'Faini hii tayari imefutwa');
+  const open = await db.query.vikundiPayments.findFirst({ where: and(eq(VP.fineId, f.id), inArray(VP.status, ['SENDING', 'PENDING'])) });
+  if (open) throw conflict('Malipo ya faini hii yanaendelea kwa sasa — subiri yakamilike');
+  const u = await db.transaction(async (tx) => {
+    const [u] = await tx.update(FN).set({ status: 'WAIVED', waivedByMemberId: m.id, waivedAt: new Date(), waiveReason: b.reason }).where(and(eq(FN.id, f.id), eq(FN.status, 'UNPAID'))).returning();
+    if (!u) throw conflict('Faini hii imebadilika — fungua upya');
+    const phone = (await tx.execute<{ phone: string; name: string }>(sql`select p.phone, p.name from vikundi_members x join vikundi_people p on p.id = x.person_id where x.id = ${f.memberId}`)).rows[0];
+    await smsFine(tx, phone.phone, g.name, `${phone.name.split(' ')[0]}, faini yako ${tsh(f.amount)} ya ${monthLabel(f.period)} imefutwa na Mwenyekiti.`, f.id);
+    return u;
+  });
+  scheduleFlush(300);
+  await log(req, 'VIKUNDI_FINE_WAIVED', f.id, { reason: b.reason, amount: f.amount, period: f.period });
+  res.json({ fine: { id: u.id, status: u.status } });
 }));
 
 /** Malipo ni yangu (mimi ndiye mwanachama) au nimeyaanzisha (Mwenyekiti alimlipia mwanachama) */
@@ -238,13 +334,15 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
     if (g.contributionFrequency === 'WEEKLY') return Math.floor((b.getTime() - a.getTime()) / (7 * 86400_000)) + 1;
     return (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth()) + 1;
   };
+  const fineRows = (await db.execute<{ memberId: string; t: string }>(sql`select member_id as "memberId", sum(amount)::text as t from vikundi_fines where group_id = ${id} and status = 'UNPAID' group by 1`)).rows;
   const members = rows.map((r) => {
     const feeOwed = r.status === 'PENDING_FEE' ? D(g.joinFee) : D(0);
+    const fineOwed = D(fineRows.find((f) => f.memberId === r.id)?.t ?? 0);
     const n = per && r.status === 'ACTIVE' && r.joinedAt ? Math.max(0, periods(new Date(r.joinedAt))) : 0;
     const expected = per ? per.mul(n) : D(0);
     const diff = expected.minus(r.total);
     const contribOwed = diff.gt(0) ? diff : D(0);
-    return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), owed: fmt2(feeOwed.plus(contribOwed)) };
+    return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), fineOwed: fmt2(fineOwed), owed: fmt2(feeOwed.plus(contribOwed).plus(fineOwed)) };
   });
   const live = members.filter((x) => x.status !== 'LEFT');
   // michango ya kila mwezi (saa za Afrika Mashariki): miezi 6 iliyopita + mwezi uliochaguliwa
@@ -263,14 +361,14 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
       and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month} order by paid_at`)).rows;
   const months: string[] = [];
   for (let i = 5; i >= 0; i--) { const d = eat(now); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - i); months.push(d.toISOString().slice(0, 7)); }
-  const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
+  const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed' | 'fineOwed') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
   res.json({
     group: { id: g.id, code: g.code, name: g.name, type: g.type, region: g.region, district: g.district, joinFee: g.joinFee, contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency },
     generatedAt: now, by: { name: req.vkPerson!.name, memberNo: m.memberNo },
     balance: await groupBalance(db, g.id),
     summary: {
       registered: live.length, feePaid: live.filter((x) => x.status === 'ACTIVE').length, feeUnpaid: live.filter((x) => x.status === 'PENDING_FEE').length,
-      owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), left: members.length - live.length,
+      owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), fineOwed: sum('fineOwed'), left: members.length - live.length,
     },
     members,
     monthlyReport: {

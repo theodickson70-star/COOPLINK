@@ -3101,3 +3101,16 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-rep-grid td.vk-g-part { background: #fdf3d7; }
 .vk-rep-grid td.vk-g-no { color: #b42318; }
 .vk-rep-grid td.vk-g-na { color: #9aa79f; }
+
+/* ---- v2.14: Faini za kuchelewa (VIKUNDI) ---- */
+.vk-fine { border-left: 4px solid #d97706; display: grid; gap: 8px; }
+.vk-fine-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.vk-fine-row span { flex: 1; min-width: 160px; }
+.vk-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 480px) { .vk-row2 { grid-template-columns: 1fr; } }
+.vk-late { display: grid; gap: 6px; margin-top: 6px; }
+.vk-late-row { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.vk-late-row small { display: block; color: var(--muted, #6b7a71); font-size: 12px; }
+.vk-late-row.done { opacity: .75; cursor: default; }
+.vk-late-row em { font-style: normal; font-size: 12px; color: #92400e; }
+.vk-fine-act { display: flex; gap: 12px; justify-content: flex-end; margin-top: 2px; }

@@ -251,7 +251,7 @@ export function OwnerVikundiDetail() {
             <thead><tr><th>Tarehe</th><th>Mwanachama</th><th>Aina</th><th className="num">Kiasi</th><th>Hali</th><th>Risiti</th><th>SMS ya risiti</th><th /></tr></thead>
             <tbody>{payments.map((p) => (
               <tr key={p.id}><td>{dateTime(p.paidAt ?? p.createdAt)}</td><td>{p.name}<div className="muted" style={{ fontSize: 12 }}>{p.memberNo} · {local(p.phone)}</div></td>
-                <td>{p.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'}</td><td className="num">{money(p.amount)}</td>
+                <td>{p.kind === 'JOIN_FEE' ? 'Ada ya usajili' : p.kind === 'FINE' ? 'Faini' : 'Mchango'}</td><td className="num">{money(p.amount)}</td>
                 <td><Badge status={PST[p.status]?.[0] ?? p.status} label={PST[p.status]?.[1]} />{p.status === 'FAILED' && (p.statusDetail || p.lastError) && <div className="muted" style={{ fontSize: 11 }}>{(p.statusDetail || p.lastError)?.slice(0, 80)}</div>}</td>
                 <td>{p.receiptNo ?? '—'}</td>
                 <td style={{ fontSize: 12, maxWidth: 220 }}>{p.status === 'SUCCEEDED' ? (p.receiptSms ? <AccessSms s={p.receiptSms} /> : <span className="muted">Haikutumwa (aina ya SMS imezimwa?)</span>) : '—'}</td>

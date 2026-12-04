@@ -1924,6 +1924,10 @@ export const vikundiGroups = pgTable('vikundi_groups', {
   contributionFrequency: text().notNull().default('MONTHLY'), // WEEKLY | MONTHLY | ANY
   approvalsRequired: integer().notNull().default(1), // viongozi wangapi (zaidi ya aliyeomba) waidhinishe matumizi
   joinFee: money().notNull(),         // ada ya usajili ya kila mwanachama wakati kikundi kinafunguliwa (mf. 1240)
+  fineDueDay: integer(),              // kanuni ya faini: mchango wa mwezi ulipwe kufikia tarehe hii (1-28) ya kila mwezi
+  fineAmount: money(),                // kiasi cha faini kwa kuchelewa (kimekubaliwa na wanachama, kinawekwa na Mwenyekiti)
+  fineSetAt: timestamp({ withTimezone: true }),
+  fineSetByMemberId: uuid(),
   status: text().notNull().default('ACTIVE'), // ACTIVE | SUSPENDED
   statusReason: text(),
   createdById: uuid().references(() => users.id),
@@ -1984,8 +1988,27 @@ export const vikundiPayments = pgTable('vikundi_payments', {
   receiptNo: text().unique(),         // VKR-000001 — inatolewa malipo yakifanikiwa tu
   note: text(),
   createdByMemberId: uuid(),
+  fineId: uuid(),                     // kind = FINE: faini inayolipwa
   createdAt: createdAt(),
 }, (t) => [index().on(t.groupId, t.status), index().on(t.memberId)]);
+
+/** Faini za kuchelewa kulipa mchango wa mwezi: Mwenyekiti anaziweka; mwanachama analipa kwa simu (fedha za kikundi). */
+export const vikundiFines = pgTable('vikundi_fines', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  memberId: uuid().notNull().references(() => vikundiMembers.id),
+  period: text().notNull(),           // YYYY-MM: mwezi ambao mchango ulichelewa
+  amount: money().notNull(),
+  reason: text(),
+  status: text().notNull().default('UNPAID'), // UNPAID | PAID | WAIVED
+  imposedByMemberId: uuid().notNull(),
+  paidPaymentId: uuid(),
+  paidAt: timestamp({ withTimezone: true }),
+  waivedByMemberId: uuid(),
+  waivedAt: timestamp({ withTimezone: true }),
+  waiveReason: text(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex().on(t.memberId, t.period), index().on(t.groupId, t.status)]);
 
 /** Matumizi / msaada: kiongozi anaomba, viongozi wengine wanaidhinisha, CoopLink inalipa na kuweka kumbukumbu. */
 export const vikundiExpenses = pgTable('vikundi_expenses', {

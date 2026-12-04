@@ -34,6 +34,7 @@ const M = schema.vikundiMembers;
 const PE = schema.vikundiPeople;
 const VP = schema.vikundiPayments;
 const X = schema.vikundiExpenses;
+const FN = schema.vikundiFines;
 type VPay = typeof VP.$inferSelect;
 
 export const VK_TYPES = {
@@ -85,14 +86,16 @@ export function newPin() {
 //  Salio na takwimu
 // ---------------------------------------------------------------------
 export async function groupBalance(tx: DbOrTx, groupId: string) {
-  const [r] = (await tx.execute<{ collected: string; paid: string; reserved: string; contributors: number }>(sql`
+  const [r] = (await tx.execute<{ collected: string; fines: string; paid: string; reserved: string; contributors: number }>(sql`
     select
       coalesce((select sum(amount) from vikundi_payments where group_id = ${groupId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'), 0)::text as collected,
+      coalesce((select sum(amount) from vikundi_payments where group_id = ${groupId} and kind = 'FINE' and status = 'SUCCEEDED'), 0)::text as fines,
       coalesce((select sum(amount) from vikundi_expenses where group_id = ${groupId} and status = 'PAID'), 0)::text as paid,
       coalesce((select sum(amount) from vikundi_expenses where group_id = ${groupId} and status = 'APPROVED'), 0)::text as reserved,
       (select count(distinct member_id) from vikundi_payments where group_id = ${groupId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED')::int as contributors`)).rows;
-  const balance = D(r.collected).minus(r.paid);
-  return { collected: fmt2(r.collected), paid: fmt2(r.paid), reserved: fmt2(r.reserved), balance: fmt2(balance), available: fmt2(balance.minus(r.reserved)), contributors: r.contributors };
+  // salio = michango + faini zilizolipwa - msaada uliotolewa (faini ni fedha za kikundi)
+  const balance = D(r.collected).plus(r.fines).minus(r.paid);
+  return { collected: fmt2(r.collected), fines: fmt2(r.fines), paid: fmt2(r.paid), reserved: fmt2(r.reserved), balance: fmt2(balance), available: fmt2(balance.minus(r.reserved)), contributors: r.contributors };
 }
 
 /** Wanachama na jumla ya michango ya kila mmoja (uwazi: kila mwanachama anaona) */
@@ -191,7 +194,7 @@ export async function resendAccess(memberId: string, o: { screen?: boolean } = {
 }
 
 /** SMS za vikundi zinazoweza kutumwa tena (hazina siri). VIKUNDI_ACCESS haimo: PIN yake imefichwa kwenye kumbukumbu — tumia "PIN mpya". */
-const RETRY_KINDS = ['VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'] as const;
+const RETRY_KINDS = ['VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE'] as const;
 /** Owner: SMS za vikundi zilizoshindwa (siku 7) zinarudishwa kwenye foleni na kutumwa tena (ujumbe mrefu unagawanywa) */
 export async function retryFailedVikundiSms() {
   const r = await db.execute<{ id: string }>(sql`update sms_logs set status = 'QUEUED', error = null, send_after = null, updated_at = now()
@@ -199,7 +202,7 @@ export async function retryFailedVikundiSms() {
   scheduleFlush(200);
   return r.rows.length;
 }
-const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'] as const;
+const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE'] as const;
 /**
  * Afya ya SMS za vikundi (Owner): swichi kuu, aina zilizozimwa, mtoa huduma, na SMS za karibuni (zilizosubiri / zilizoshindwa na sababu).
  * groupId: SMS za kikundi hicho tu (kwa namba za wanachama wake).
@@ -257,7 +260,7 @@ async function sendCreate(p: VPay): Promise<{ p: VPay; definitive: boolean }> {
 }
 
 /** Mwanachama anaomba kulipa: ombi la PIN linatumwa kwenye simu (yake au nyingine). */
-export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_FEE' | 'CONTRIBUTION'; amount?: string; phone: string; byMemberId: string; note?: string; payerName?: string }) {
+export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_FEE' | 'CONTRIBUTION' | 'FINE'; amount?: string; phone: string; byMemberId: string; note?: string; payerName?: string; fineId?: string }) {
   if (!anyProvider()) throw badRequest('Malipo kwa simu bado hayajawashwa na CoopLink. Jaribu tena baadaye.');
   if (!(await getSetting('switches')).mobilePayments) throw badRequest('Malipo kwa simu yamesitishwa kwa muda na CoopLink. Jaribu tena baadaye.');
   const m = await db.query.vikundiMembers.findFirst({ where: eq(M.id, o.memberId) });
@@ -266,7 +269,14 @@ export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_F
   if (g.status !== 'ACTIVE') throw badRequest('Kikundi kimesimamishwa. Wasiliana na CoopLink.');
   const person = (await db.query.vikundiPeople.findFirst({ where: eq(PE.id, m.personId) }))!;
   let amount: string;
-  if (o.kind === 'JOIN_FEE') {
+  let fineId: string | null = null;
+  if (o.kind === 'FINE') {
+    const f = o.fineId ? await db.query.vikundiFines.findFirst({ where: and(eq(FN.id, o.fineId), eq(FN.memberId, m.id)) }) : null;
+    if (!f) throw notFound('Faini');
+    if (f.status !== 'UNPAID') throw conflict(f.status === 'PAID' ? 'Faini hii tayari imelipwa' : 'Faini hii imefutwa na Mwenyekiti');
+    amount = fmt2(f.amount);
+    fineId = f.id;
+  } else if (o.kind === 'JOIN_FEE') {
     if (m.status !== 'PENDING_FEE') throw conflict('Ada ya usajili tayari imelipwa');
     amount = fmt2(g.joinFee);
   } else {
@@ -283,11 +293,11 @@ export async function requestVikundiPayment(o: { memberId: string; kind: 'JOIN_F
   if (!order.length) throw badRequest('Malipo kwa simu hayapatikani kwa sasa');
   const payerName = o.payerName ?? person.name;
   const payer = { phone: o.phone, name: payerName, email: `vikundi+${m.memberNo.toLowerCase()}@cooplink.site` };
-  const desc = `COOPLINK VIKUNDI ${o.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'} - ${g.name} (${m.memberNo})`;
+  const desc = `COOPLINK VIKUNDI ${o.kind === 'JOIN_FEE' ? 'Ada ya usajili' : o.kind === 'FINE' ? 'Faini' : 'Mchango'} - ${g.name} (${m.memberNo})`;
   const create = async (provider: Provider) => {
     const id = randomUUID(); const key = `cooplink_vk_${id.replace(/-/g, '')}`;
     const [p] = await db.insert(VP).values({ id, groupId: g.id, memberId: m.id, kind: o.kind, amount, provider, phone: o.phone, payerName,
-      idempotencyKey: key, request: buildRequest(provider, amount, payer, desc, key), note: o.note?.slice(0, 200) ?? null, createdByMemberId: o.byMemberId }).returning();
+      idempotencyKey: key, request: buildRequest(provider, amount, payer, desc, key), note: o.note?.slice(0, 200) ?? null, createdByMemberId: o.byMemberId, fineId }).returning();
     return p;
   };
   let cur = await create(order[0]);
@@ -330,13 +340,19 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
     const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, cur.groupId) }))!;
     const person = (await tx.query.vikundiPeople.findFirst({ where: eq(PE.id, m.personId) }))!;
     if (cur.kind === 'JOIN_FEE' && m.status === 'PENDING_FEE') await tx.update(M).set({ status: 'ACTIVE', joinedAt: new Date() }).where(eq(M.id, m.id));
-    await tx.insert(schema.auditLogs).values({ action: cur.kind === 'JOIN_FEE' ? 'VIKUNDI_JOIN_FEE_PAID' : 'VIKUNDI_CONTRIBUTION_PAID', entity: 'VikundiPayment', entityId: cur.id,
+    // faini imelipwa (hata kama ilifutwa wakati malipo yakiendelea — fedha zimeshapokelewa)
+    let fine: typeof FN.$inferSelect | undefined;
+    if (cur.kind === 'FINE' && cur.fineId) [fine] = await tx.update(FN).set({ status: 'PAID', paidPaymentId: cur.id, paidAt: new Date() }).where(and(eq(FN.id, cur.fineId), sql`${FN.status} <> 'PAID'`)).returning();
+    await tx.insert(schema.auditLogs).values({ action: cur.kind === 'JOIN_FEE' ? 'VIKUNDI_JOIN_FEE_PAID' : cur.kind === 'FINE' ? 'VIKUNDI_FINE_PAID' : 'VIKUNDI_CONTRIBUTION_PAID', entity: 'VikundiPayment', entityId: cur.id,
       after: { groupId: g.id, memberNo: m.memberNo, amount, receiptNo, provider: cur.provider, reference: u.reference } });
     const first = person.name.split(' ')[0];
     // Mwenyekiti amemlipia: mwanachama anajulishwa nani amelipa
     const by = cur.createdByMemberId && cur.createdByMemberId !== m.id && cur.payerName ? ` na ${cur.payerName.split(' ')[0]}` : '';
     if (cur.kind === 'JOIN_FEE') {
       await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, ada ${tsh(amount)} imelipwa${by}, risiti ${receiptNo}. Sasa ni mwanachama hai ${m.memberNo}. Karibu!`), u.id);
+    } else if (cur.kind === 'FINE') {
+      const bal = await groupBalance(tx, g.id);
+      await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, faini ${tsh(amount)}${fine ? ` ya ${monthLabel(fine.period)}` : ''} imelipwa${by}, risiti ${receiptNo}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
     } else {
       const bal = await groupBalance(tx, g.id);
       const mine = (await tx.execute<{ t: string }>(sql`select coalesce(sum(amount),0)::text as t from vikundi_payments where member_id = ${m.id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows[0].t;
@@ -355,7 +371,7 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
     const leaders = toAll ? [] : (await leadersOf(tx, g.id)).filter((l) => l.id !== m.id && l.id !== cur.createdByMemberId).map((l) => l.phone);
     if (leaders.length) {
       const bal = await groupBalance(tx, g.id);
-      const what = cur.kind === 'JOIN_FEE' ? 'ada ya usajili' : 'mchango';
+      const what = cur.kind === 'JOIN_FEE' ? 'ada ya usajili' : cur.kind === 'FINE' ? 'faini' : 'mchango';
       await smsVk(tx, 'VIKUNDI_PAY_ALERT', leaders, vkText(g.name, `${person.name} (${m.memberNo}) amelipa ${what} ${tsh(amount)}${by}, risiti ${receiptNo}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
     }
     return u;
@@ -365,8 +381,8 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
   return done;
 }
 
-type VkKind = 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT' | 'VIKUNDI_NEW_MEMBER' | 'VIKUNDI_CONTRIB_ALL';
-const REF_TYPE: Record<VkKind, string> = { VIKUNDI_RECEIPT: 'VikundiPayment', VIKUNDI_PAY_ALERT: 'VikundiPayment', VIKUNDI_CONTRIB_ALL: 'VikundiPayment', VIKUNDI_NEW_MEMBER: 'VikundiMember', VIKUNDI_EXPENSE: 'VikundiExpense' };
+type VkKind = 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT' | 'VIKUNDI_NEW_MEMBER' | 'VIKUNDI_CONTRIB_ALL' | 'VIKUNDI_FINE';
+const REF_TYPE: Record<VkKind, string> = { VIKUNDI_RECEIPT: 'VikundiPayment', VIKUNDI_PAY_ALERT: 'VikundiPayment', VIKUNDI_CONTRIB_ALL: 'VikundiPayment', VIKUNDI_NEW_MEMBER: 'VikundiMember', VIKUNDI_EXPENSE: 'VikundiExpense', VIKUNDI_FINE: 'VikundiFine' };
 async function smsVk(tx: DbOrTx, kind: VkKind, phone: string | string[], text: string, refId: string) {
   if (!(await smsEnabled(kind))) return false;
   const phones = [...new Set(Array.isArray(phone) ? phone : [phone])];
@@ -452,4 +468,58 @@ export async function myStats(tx: DbOrTx, memberId: string) {
       coalesce(sum(amount), 0)::text as total, count(*)::int as count
     from vikundi_payments where member_id = ${memberId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows;
   return { month: fmt2(r.month), total: fmt2(r.total), count: r.count };
+}
+
+
+// ------------------------------ FAINI ZA KUCHELEWA ------------------------------
+const MONTHS_SW = ['Januari', 'Februari', 'Machi', 'Aprili', 'Mei', 'Juni', 'Julai', 'Agosti', 'Septemba', 'Oktoba', 'Novemba', 'Desemba'];
+/** "2026-12" -> "Desemba 2026" */
+export const monthLabel = (ym: string) => { const [y, mo] = ym.split('-').map(Number); return `${MONTHS_SW[mo - 1]} ${y}`; };
+/** Mwezi wa sasa kwa saa za Afrika Mashariki (YYYY-MM) */
+export const eatMonth = (d = new Date()) => new Date(d.getTime() + 3 * 3600_000).toISOString().slice(0, 7);
+/** Mwisho wa tarehe ya kulipa: saa 5:59 usiku (EAT) ya siku ya mwisho ya kipindi = saa sita usiku inayofuata */
+export function fineDeadline(period: string, dueDay: number) {
+  const [y, mo] = period.split('-').map(Number);
+  return new Date(Date.UTC(y, mo - 1, dueDay, 21, 0, 0)); // 00:00 EAT ya siku inayofuata
+}
+function periodStart(period: string) { const [y, mo] = period.split('-').map(Number); return new Date(Date.UTC(y, mo - 1, 1, -3, 0, 0)); }
+function periodEnd(period: string) { const [y, mo] = period.split('-').map(Number); return new Date(Date.UTC(y, mo, 1, -3, 0, 0)); }
+
+/**
+ * Waliochelewa mchango wa mwezi (period): wanachama hai waliojiunga kabla ya tarehe ya mwisho, ambao kufikia tarehe hiyo
+ * hawakuwa wamelipa mchango wa kawaida wote (au hawakulipa kabisa, kama kikundi hakina kiasi cha kawaida).
+ */
+export async function lateMembers(groupId: string, period: string) {
+  const g = (await db.query.vikundiGroups.findFirst({ where: eq(G.id, groupId) }))!;
+  if (!g.fineDueDay) return { configured: false as const, period, label: monthLabel(period) };
+  const due = fineDeadline(period, g.fineDueDay);
+  const need = g.contributionAmount && g.contributionFrequency === 'MONTHLY' ? D(g.contributionAmount) : null;
+  const rows = (await db.execute<{ id: string; memberNo: string; name: string; phone: string; role: string; joinedAt: string; byDue: string; after: string; lastAfter: string | null }>(sql`
+    select m.id, m.member_no as "memberNo", p.name, p.phone, m.role, m.joined_at as "joinedAt",
+      coalesce(sum(v.amount) filter (where v.paid_at >= ${periodStart(period)} and v.paid_at < ${due}), 0)::text as "byDue",
+      coalesce(sum(v.amount) filter (where v.paid_at >= ${due} and v.paid_at < ${periodEnd(period)}), 0)::text as "after",
+      max(v.paid_at) filter (where v.paid_at >= ${due} and v.paid_at < ${periodEnd(period)}) as "lastAfter"
+    from vikundi_members m join vikundi_people p on p.id = m.person_id
+    left join vikundi_payments v on v.member_id = m.id and v.kind = 'CONTRIBUTION' and v.status = 'SUCCEEDED'
+    where m.group_id = ${groupId} and m.status = 'ACTIVE' and m.joined_at < ${due}
+    group by m.id, p.name, p.phone order by m.member_no`)).rows;
+  const fines = await db.select().from(FN).where(and(eq(FN.groupId, groupId), eq(FN.period, period)));
+  const late = rows.filter((r) => (need ? D(r.byDue).lt(need) : D(r.byDue).lte(0))).map((r) => {
+    const f = fines.find((x) => x.memberId === r.id);
+    return { ...r, phone: local(r.phone), byDue: fmt2(r.byDue), after: fmt2(r.after),
+      fine: f ? { id: f.id, amount: fmt2(f.amount), status: f.status } : null };
+  });
+  return { configured: true as const, period, label: monthLabel(period), dueDay: g.fineDueDay, deadline: due, passed: Date.now() >= due.getTime(),
+    fineAmount: g.fineAmount ? fmt2(g.fineAmount) : null, expected: need ? fmt2(need) : null, due: rows.length, late };
+}
+
+/** Faini za mwanachama ambazo hazijalipwa */
+export async function unpaidFines(memberId: string) {
+  return (await db.select().from(FN).where(and(eq(FN.memberId, memberId), eq(FN.status, 'UNPAID'))).orderBy(FN.period))
+    .map((f) => ({ id: f.id, period: f.period, label: monthLabel(f.period), amount: fmt2(f.amount), reason: f.reason, createdAt: f.createdAt }));
+}
+
+/** SMS ya faini (kwa sender ID ya COOPLINK, ndani ya herufi 160) */
+export async function smsFine(tx: DbOrTx, phone: string | string[], group: string, body: string, refId: string) {
+  await smsVk(tx, 'VIKUNDI_FINE', phone, vkText(group, body), refId);
 }
