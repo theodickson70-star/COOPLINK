@@ -302,11 +302,18 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
       const mine = (await tx.execute<{ t: string }>(sql`select coalesce(sum(amount),0)::text as t from vikundi_payments where member_id = ${m.id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'`)).rows[0].t;
       await smsVk(tx, 'VIKUNDI_RECEIPT', person.phone, vkText(g.name, `${first}, mchango ${tsh(amount)} umelipwa${by}, risiti ${receiptNo}. Jumla yako ${tsh(mine)}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
     }
+    // viongozi (Mwenyekiti, Katibu, Mweka hazina) wanajulishwa kila malipo — isipokuwa aliyelipa/aliyelipiwa mwenyewe
+    const leaders = (await leadersOf(tx, g.id)).filter((l) => l.id !== m.id && l.id !== cur.createdByMemberId).map((l) => l.phone);
+    if (leaders.length) {
+      const bal = await groupBalance(tx, g.id);
+      const what = cur.kind === 'JOIN_FEE' ? 'ada ya usajili' : 'mchango';
+      await smsVk(tx, 'VIKUNDI_PAY_ALERT', leaders, vkText(g.name, `${person.name} (${m.memberNo}) amelipa ${what} ${tsh(amount)}${by}, risiti ${receiptNo}. Salio la kikundi ${tsh(bal.balance)}.`), u.id);
+    }
     return u;
   });
 }
 
-async function smsVk(tx: DbOrTx, kind: 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE', phone: string | string[], text: string, refId: string) {
+async function smsVk(tx: DbOrTx, kind: 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT', phone: string | string[], text: string, refId: string) {
   if (!(await smsEnabled(kind))) return;
   const phones = [...new Set(Array.isArray(phone) ? phone : [phone])];
   await enqueue(tx, phones.map((ph): SmsMessage => ({ kind, phone: ph, text, referenceType: kind === 'VIKUNDI_RECEIPT' ? 'VikundiPayment' : 'VikundiExpense', referenceId: refId })));

@@ -208,6 +208,57 @@ vikundiRouter.post('/payments/:id/abandon', ah(async (req, res) => {
   res.json({ payment: { id: p.id, status: p.status, abandoned: !!p.abandonedAt } });
 }));
 
+/**
+ * Ripoti ya Mwenyekiti: waliosajiliwa, waliolipa ada ya usajili, na wanaodaiwa (ada + michango ya kawaida iliyopita).
+ * Deni la michango = (vipindi tangu ajiunge x mchango wa kawaida) - alichochangia; kikundi bila mchango wa kawaida hakina deni la michango.
+ */
+vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { m, g } = await myMembership(req, id);
+  if (m.role !== 'MWENYEKITI' || m.status !== 'ACTIVE') throw forbidden('Ripoti hii ni ya Mwenyekiti wa kikundi');
+  const rows = (await db.execute<{ id: string; memberNo: string; name: string; phone: string; role: string; status: string; createdAt: string; joinedAt: string | null;
+    feeReceipt: string | null; feePaidAt: string | null; total: string; count: number; last: string | null }>(sql`
+    select m.id, m.member_no as "memberNo", p.name, p.phone, m.role, m.status, m.created_at as "createdAt", m.joined_at as "joinedAt",
+      (select receipt_no from vikundi_payments f where f.member_id = m.id and f.kind = 'JOIN_FEE' and f.status = 'SUCCEEDED' order by f.paid_at limit 1) as "feeReceipt",
+      (select paid_at from vikundi_payments f where f.member_id = m.id and f.kind = 'JOIN_FEE' and f.status = 'SUCCEEDED' order by f.paid_at limit 1) as "feePaidAt",
+      coalesce(sum(v.amount) filter (where v.kind = 'CONTRIBUTION' and v.status = 'SUCCEEDED'), 0)::text as total,
+      count(v.id) filter (where v.kind = 'CONTRIBUTION' and v.status = 'SUCCEEDED')::int as count,
+      max(v.paid_at) filter (where v.kind = 'CONTRIBUTION' and v.status = 'SUCCEEDED') as last
+    from vikundi_members m join vikundi_people p on p.id = m.person_id
+    left join vikundi_payments v on v.member_id = m.id
+    where m.group_id = ${id}
+    group by m.id, p.name, p.phone order by m.member_no`)).rows;
+  const per = g.contributionAmount && g.contributionFrequency !== 'ANY' ? D(g.contributionAmount) : null;
+  const now = new Date();
+  // vipindi (miezi / wiki) tangu ajiunge hadi leo, ikijumuisha kipindi cha sasa — kwa saa za Afrika Mashariki
+  const eat = (d: Date) => new Date(d.getTime() + 3 * 3600_000);
+  const periods = (from: Date) => {
+    const a = eat(from), b = eat(now);
+    if (g.contributionFrequency === 'WEEKLY') return Math.floor((b.getTime() - a.getTime()) / (7 * 86400_000)) + 1;
+    return (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth()) + 1;
+  };
+  const members = rows.map((r) => {
+    const feeOwed = r.status === 'PENDING_FEE' ? D(g.joinFee) : D(0);
+    const n = per && r.status === 'ACTIVE' && r.joinedAt ? Math.max(0, periods(new Date(r.joinedAt))) : 0;
+    const expected = per ? per.mul(n) : D(0);
+    const diff = expected.minus(r.total);
+    const contribOwed = diff.gt(0) ? diff : D(0);
+    return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), owed: fmt2(feeOwed.plus(contribOwed)) };
+  });
+  const live = members.filter((x) => x.status !== 'LEFT');
+  const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
+  res.json({
+    group: { id: g.id, code: g.code, name: g.name, type: g.type, region: g.region, district: g.district, joinFee: g.joinFee, contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency },
+    generatedAt: now, by: { name: req.vkPerson!.name, memberNo: m.memberNo },
+    balance: await groupBalance(db, g.id),
+    summary: {
+      registered: live.length, feePaid: live.filter((x) => x.status === 'ACTIVE').length, feeUnpaid: live.filter((x) => x.status === 'PENDING_FEE').length,
+      owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), left: members.length - live.length,
+    },
+    members,
+  });
+}));
+
 /** Kiongozi anaongeza mwanachama */
 vikundiRouter.post('/groups/:id/members', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);

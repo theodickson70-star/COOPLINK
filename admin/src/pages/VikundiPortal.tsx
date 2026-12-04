@@ -149,7 +149,7 @@ function Groups({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
 function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me; onBack?: () => void; onExpired: (m?: string) => void; onReload: () => void }) {
   const [d, setD] = useState<Row | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin'>('home');
+  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin' | 'report'>('home');
   const [payKind, setPayKind] = useState<'JOIN_FEE' | 'CONTRIBUTION'>('CONTRIBUTION');
   const [payFor, setPayFor] = useState<Row | null>(null);
   const [ok, setOk] = useState<string | null>(null);
@@ -168,6 +168,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   if (view === 'pin') return <ChangePin onDone={() => done('PIN imebadilishwa')} onCancel={() => setView('home')} />;
   if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} forMember={payFor} onClose={() => { setPayFor(null); setView('home'); }} onDone={(m) => { setPayFor(null); done(m); }} />;
   if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
+  if (view === 'report') return <Report gid={g.id} onClose={() => setView('home')} />;
   if (view === 'request') return <RequestHelp g={g} members={d.members} available={b.available} onClose={() => setView('home')} onDone={done} />;
   return (
     <div className="fp-home">
@@ -199,6 +200,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
             <Button onClick={() => { setPayFor(null); setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
             {mine.leader && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Omba msaada</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
+            {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('report')}>Ripoti (PDF)</Button>}
           </div>
           {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Matumizi".</Alert>}
         </>
@@ -403,5 +405,75 @@ function RequestHelp({ g, members, available, onClose, onDone }: { g: Row; membe
       <Button type="submit" busy={busy} disabled={!f.amount || Number(f.amount) > Number(available) || f.pin.length < 4}>Tuma ombi</Button>
       <Button type="button" variant="ghost" onClick={onClose}>Ghairi</Button>
     </form>
+  );
+}
+
+const FREQ: Record<string, string> = { MONTHLY: 'kila mwezi', WEEKLY: 'kila wiki', ANY: 'wakati wowote' };
+/** Ripoti ya Mwenyekiti: waliosajiliwa, waliolipa ada, wanaodaiwa — inachapishwa au kuhifadhiwa kama PDF */
+function Report({ gid, onClose }: { gid: string; onClose: () => void }) {
+  const [d, setD] = useState<Row | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [part, setPart] = useState<'all' | 'reg' | 'paid' | 'owe'>('all');
+  useEffect(() => { vapi<Row>(`/groups/${gid}/report`).then(setD).catch((e) => setErr((e as Error).message)); }, [gid]);
+  useEffect(() => {
+    if (!d) return;
+    const t = document.title;
+    document.title = `Ripoti ${d.group.code} ${d.group.name} ${new Date(d.generatedAt).toISOString().slice(0, 10)}`;
+    return () => { document.title = t; };
+  }, [d]);
+  if (err) return <div className="card fp-card"><Alert>{err}</Alert><Button variant="secondary" onClick={onClose}>← Rudi</Button></div>;
+  if (!d) return <Loading />;
+  const { group: g, summary: s, balance: b } = d;
+  const live = (d.members as Row[]).filter((x) => x.status !== 'LEFT');
+  const paid = live.filter((x) => x.status === 'ACTIVE');
+  const owe = live.filter((x) => Number(x.owed) > 0).sort((a, z) => Number(z.owed) - Number(a.owed));
+  const regular = g.contributionAmount && g.contributionFrequency !== 'ANY';
+  return (
+    <div className="vk-report-wrap">
+      <div className="no-print vk-report-bar">
+        <Button variant="ghost" onClick={onClose}>← Rudi</Button>
+        <select className="input" value={part} onChange={(e) => setPart(e.target.value as typeof part)} aria-label="Sehemu za ripoti">
+          <option value="all">Ripoti kamili</option><option value="reg">Waliojisajili tu</option><option value="paid">Waliolipa ada tu</option><option value="owe">Wanaodaiwa tu</option>
+        </select>
+        <Button onClick={() => window.print()}>Pakua PDF / Chapisha</Button>
+      </div>
+      <p className="no-print fp-help">Bonyeza "Pakua PDF", kisha kwenye dirisha la kuchapisha chagua <b>"Save as PDF" / "Hifadhi kama PDF"</b>.</p>
+      <article className="vk-report">
+        <header className="vk-rep-head">
+          <div><LogoMark size={34} /></div>
+          <div><small>COOPLINK VIKUNDI · RIPOTI YA KIKUNDI</small><h1>{g.name}</h1>
+            <p>{g.code}{g.district ? ` · ${g.district}` : ''}{g.region ? `, ${g.region}` : ''} · Ada ya usajili {tsh(g.joinFee)}{regular ? ` · Mchango ${tsh(g.contributionAmount)} ${FREQ[g.contributionFrequency]}` : ''}</p></div>
+          <div className="vk-rep-meta">Tarehe: {dateTime(d.generatedAt)}<br />Imetolewa na: {d.by.name} (Mwenyekiti)</div>
+        </header>
+        <section className="vk-rep-kpis">
+          <div><span>Waliojisajili</span><strong>{s.registered}</strong></div>
+          <div><span>Waliolipa ada</span><strong>{s.feePaid}</strong></div>
+          <div><span>Hawajalipa ada</span><strong>{s.feeUnpaid}</strong></div>
+          <div><span>Wanaodaiwa</span><strong>{s.owing}</strong></div>
+          <div><span>Michango yote</span><strong>{tsh(s.contributions)}</strong></div>
+          <div><span>Salio la kikundi</span><strong>{tsh(b.balance)}</strong></div>
+          <div><span>Jumla ya madeni</span><strong>{tsh(s.owed)}</strong></div>
+        </section>
+        {(part === 'all' || part === 'reg') && <section><h2>1. Wanachama waliojisajili ({live.length})</h2>
+          <table className="vk-rep-table"><thead><tr><th>#</th><th>Namba</th><th>Jina</th><th>Cheo</th><th>Simu</th><th>Alisajiliwa</th><th>Hali</th><th className="num">Michango</th></tr></thead>
+            <tbody>{live.map((x, i) => <tr key={x.id}><td>{i + 1}</td><td>{x.memberNo}</td><td>{x.name}</td><td>{ROLES[x.role]}</td><td>{x.phone}</td><td>{date(x.createdAt)}</td>
+              <td>{x.status === 'ACTIVE' ? 'Hai' : 'Hajalipa ada'}</td><td className="num">{tsh(x.total)}</td></tr>)}</tbody></table></section>}
+        {(part === 'all' || part === 'paid') && <section><h2>{part === 'all' ? '2. ' : ''}Waliolipa ada ya usajili ({paid.length})</h2>
+          {paid.length === 0 ? <p className="muted">Bado hakuna aliyelipa ada.</p> :
+          <table className="vk-rep-table"><thead><tr><th>#</th><th>Namba</th><th>Jina</th><th>Tarehe ya kulipa</th><th>Risiti</th><th className="num">Ada</th></tr></thead>
+            <tbody>{paid.map((x, i) => <tr key={x.id}><td>{i + 1}</td><td>{x.memberNo}</td><td>{x.name}</td><td>{x.feePaidAt ? date(x.feePaidAt) : x.joinedAt ? date(x.joinedAt) : '-'}</td><td>{x.feeReceipt ?? '-'}</td><td className="num">{tsh(g.joinFee)}</td></tr>)}</tbody>
+            <tfoot><tr><td colSpan={5}>Jumla</td><td className="num">{tsh(paid.length * Number(g.joinFee))}</td></tr></tfoot></table>}</section>}
+        {(part === 'all' || part === 'owe') && <section><h2>{part === 'all' ? '3. ' : ''}Wanaodaiwa ({owe.length})</h2>
+          {owe.length === 0 ? <p className="muted">Hakuna anayedaiwa.</p> :
+          <table className="vk-rep-table"><thead><tr><th>#</th><th>Namba</th><th>Jina</th><th>Simu</th><th className="num">Ada ya usajili</th>{regular && <th className="num">Michango ({FREQ[g.contributionFrequency]})</th>}<th className="num">Jumla ya deni</th></tr></thead>
+            <tbody>{owe.map((x, i) => <tr key={x.id}><td>{i + 1}</td><td>{x.memberNo}</td><td>{x.name}</td><td>{x.phone}</td><td className="num">{Number(x.feeOwed) ? tsh(x.feeOwed) : '-'}</td>
+              {regular && <td className="num">{Number(x.contribOwed) ? <>{tsh(x.contribOwed)}<small> (amelipa {tsh(x.total)} kati ya {tsh(x.expected)})</small></> : '-'}</td>}<td className="num"><b>{tsh(x.owed)}</b></td></tr>)}</tbody>
+            <tfoot><tr><td colSpan={4}>Jumla</td><td className="num">{tsh(s.feeOwed)}</td>{regular && <td className="num">{tsh(s.contribOwed)}</td>}<td className="num">{tsh(s.owed)}</td></tr></tfoot></table>}
+          {regular ? <p className="vk-rep-note">Deni la michango = mchango wa kawaida ({tsh(g.contributionAmount)} {FREQ[g.contributionFrequency]}) kwa kila kipindi tangu mwanachama alipolipa ada ya usajili, ukijumuisha kipindi cha sasa, ukitoa alichokwisha changia.</p>
+            : <p className="vk-rep-note">Kikundi hiki hakina mchango wa kawaida uliopangwa, kwa hiyo deni ni ada ya usajili tu.</p>}</section>}
+        <footer className="vk-rep-foot"><div>Sahihi ya Mwenyekiti: ______________________</div><div>Sahihi ya Mweka hazina: ______________________</div>
+          <small>Ripoti hii imetolewa na mfumo wa CoopLink. Takwimu zinatoka kwenye malipo yaliyothibitishwa kwa simu.</small></footer>
+      </article>
+    </div>
   );
 }

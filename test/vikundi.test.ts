@@ -317,4 +317,23 @@ test('Mwenyekiti anamlipia mwanachama ada ya usajili na mchango; wengine hawawez
   const sms = (await db.execute<{ message: string }>(sql`select message from sms_logs where kind = 'VIKUNDI_RECEIPT' and reference_id = ${c.id}`)).rows[0];
   assert.match(sms.message, /mchango TSh 3,000 umelipwa na \w+/, 'mwanachama anajulishwa nani amelipa');
   assert.ok(sms.message.length <= 160);
+  // viongozi wanajulishwa malipo (isipokuwa Mwenyekiti aliyelipa)
+  const al = (await db.execute<{ phone: string; message: string }>(sql`select phone, message from sms_logs where kind = 'VIKUNDI_PAY_ALERT' and reference_id = ${c.id}`)).rows;
+  assert.deepEqual(al.map((x) => x.phone).sort(), [L.KATIBU, L.MWEKA_HAZINA].sort(), 'Katibu na Mweka hazina wanapata SMS');
+  assert.match(al[0].message, /Zawadi Hamisi \(VK-\d{4}-\d{2}\) amelipa mchango TSh 3,000/);
+
+  // Ripoti ya Mwenyekiti: waliosajiliwa, waliolipa ada, wanaodaiwa
+  const pend = await call('POST', `/api/v1/vikundi/groups/${groupId}/members`, chair, { name: 'Musa Haji', phone: loc(ph()) });
+  assert.equal(pend.status, 201);
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/report`, treasurer)).status, 403, 'Mwenyekiti tu');
+  const rep = await call('GET', `/api/v1/vikundi/groups/${groupId}/report`, chair);
+  assert.equal(rep.status, 200, JSON.stringify(rep.body));
+  const z = rep.body.members.find((x: any) => x.id === mid);
+  assert.equal(z.feeReceipt, fee.receiptNo, 'risiti ya ada');
+  assert.equal(z.contribOwed, '7000.00', 'mwezi huu: 10,000 - 3,000');
+  const mu = rep.body.members.find((x: any) => x.id === pend.body.member.id);
+  assert.equal(mu.feeOwed, '1240.00', 'hajalipa ada');
+  assert.equal(mu.owed, '1240.00', 'hadaiwi michango kabla ya kulipa ada');
+  assert.ok(rep.body.summary.feeUnpaid >= 1 && rep.body.summary.registered === rep.body.members.filter((x: any) => x.status !== 'LEFT').length);
+  assert.ok(!rep.body.members.some((x: any) => /^255/.test(x.phone)), 'simu kwa muundo wa 07..');
 });
