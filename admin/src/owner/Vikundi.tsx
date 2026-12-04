@@ -34,7 +34,7 @@ const local = (p?: string) => (p && /^255/.test(p) ? '0' + p.slice(3) : p ?? '')
 export function OwnerVikundi() {
   const { has } = useAuth();
   const [tab, setTab] = useState<'groups' | 'payouts'>('groups');
-  const d = useFetch<{ groups: Row[]; totals: Row; joinFee: number }>('/owner/vikundi');
+  const d = useFetch<{ groups: Row[]; totals: Row; joinFee: number; smsHealth: Row }>('/owner/vikundi');
   const [create, setCreate] = useState(false);
   const [fee, setFee] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
@@ -46,6 +46,7 @@ export function OwnerVikundi() {
         {has('vikundi.manage') && <Button onClick={() => setCreate(true)}>+ Fungua kikundi</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
+      <SmsHealth h={d.data.smsHealth} onFixed={() => { setOk('SMS za vikundi zimewashwa'); d.reload(); }} />
       <div className="grid grid-4">
         <Stat label="Vikundi" value={d.data.groups.length} icon="members" />
         <Stat label="Michango iliyopokelewa" value={money(t.contributions)} hint="Fedha za vikundi (si za CoopLink)" tone="green" />
@@ -196,7 +197,7 @@ function PaidModal({ x, onClose, onDone }: { x: Row; onClose: () => void; onDone
 export function OwnerVikundiDetail() {
   const { id } = useParams();
   const { has } = useAuth();
-  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[] }>(`/owner/vikundi/${id}`);
+  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[]; smsHealth: Row }>(`/owner/vikundi/${id}`);
   const [add, setAdd] = useState(false);
   const [status, setStatus] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
@@ -211,6 +212,7 @@ export function OwnerVikundiDetail() {
         {has('vikundi.manage') && <Button variant={g.status === 'ACTIVE' ? 'danger' : 'primary'} onClick={() => setStatus(true)}>{g.status === 'ACTIVE' ? 'Simamisha' : 'Washa tena'}</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
+      <SmsHealth h={d.data.smsHealth} group onFixed={() => { setOk('SMS za vikundi zimewashwa'); d.reload(); }} />
       {pinFor && <ResendPin m={pinFor} onClose={() => setPinFor(null)} onDone={(msg) => { setPinFor(null); setOk(msg); d.reload(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa: {g.statusReason}. Michango na maombi mapya hayapokelewi.</Alert>}
       <div className="grid grid-4">
@@ -246,12 +248,13 @@ export function OwnerVikundiDetail() {
       <Section pad={false} title="Malipo ya simu (ada na michango)">
         {payments.length === 0 ? <Empty>Bado hakuna malipo.</Empty> : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>Tarehe</th><th>Mwanachama</th><th>Aina</th><th className="num">Kiasi</th><th>Hali</th><th>Risiti</th><th /></tr></thead>
+            <thead><tr><th>Tarehe</th><th>Mwanachama</th><th>Aina</th><th className="num">Kiasi</th><th>Hali</th><th>Risiti</th><th>SMS ya risiti</th><th /></tr></thead>
             <tbody>{payments.map((p) => (
               <tr key={p.id}><td>{dateTime(p.paidAt ?? p.createdAt)}</td><td>{p.name}<div className="muted" style={{ fontSize: 12 }}>{p.memberNo} · {local(p.phone)}</div></td>
                 <td>{p.kind === 'JOIN_FEE' ? 'Ada ya usajili' : 'Mchango'}</td><td className="num">{money(p.amount)}</td>
                 <td><Badge status={PST[p.status]?.[0] ?? p.status} label={PST[p.status]?.[1]} />{p.status === 'FAILED' && (p.statusDetail || p.lastError) && <div className="muted" style={{ fontSize: 11 }}>{(p.statusDetail || p.lastError)?.slice(0, 80)}</div>}</td>
                 <td>{p.receiptNo ?? '—'}</td>
+                <td style={{ fontSize: 12, maxWidth: 220 }}>{p.status === 'SUCCEEDED' ? (p.receiptSms ? <AccessSms s={p.receiptSms} /> : <span className="muted">Haikutumwa (aina ya SMS imezimwa?)</span>) : '—'}</td>
                 <td>{['PENDING', 'SENDING'].includes(p.status) && <Button size="sm" variant="ghost" onClick={async () => { await api(`/owner/vikundi/payments/${p.id}/sync`, { method: 'POST' }).catch(() => null); d.reload(); }}>Hakiki</Button>}</td></tr>
             ))}</tbody>
           </table></div>
@@ -276,6 +279,35 @@ function AddMember({ groupId, onClose, onDone }: { groupId: string; onClose: () 
       <PhoneNameFields phone={f.phone} onPhone={(v) => setF((s) => ({ ...s, phone: v }))} name={f.name} onName={(v) => setF((s) => ({ ...s, name: v }))} autoFocus />
       <SelectField label="Cheo" value={f.role} onChange={(v) => setF({ ...f, role: v })} options={Object.entries(ROLES).map(([value, label]) => ({ value, label }))} />
     </Modal>
+  );
+}
+
+/** Kwa nini SMS za vikundi hazifiki: swichi, aina zilizozimwa, mtoa huduma, makosa ya karibuni */
+function SmsHealth({ h, group, onFixed }: { h?: Row; group?: boolean; onFixed?: () => void }) {
+  const { has } = useAuth();
+  const [pw, setPw] = useState('');
+  const act = useAction();
+  if (!h) return null;
+  const enable = async () => {
+    const r = await act.run(() => api('/owner/sms/events', { method: 'PUT', body: { events: Object.fromEntries((h.disabled as Row[]).map((x) => [x.kind, true])), confirmPassword: pw } }));
+    if (r) { setPw(''); onFixed?.(); }
+  };
+  const c = h.last7Days ?? {};
+  const issues = !h.mainSwitch || !h.provider || h.disabled.length > 0 || h.errors.length > 0 || c.queued > 0;
+  if (!issues && !c.waiting) return null;
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      {!h.mainSwitch && <Alert>Swichi kuu ya SMS imezimwa — hakuna SMS yoyote inayotumwa. Iwashe kwenye <Link to="/owner/sms">SMS Center</Link>.</Alert>}
+      {!h.provider && <Alert>Mtoa huduma wa SMS hajasanidiwa (ASTRACALL_API_KEY haipo kwenye Railway).</Alert>}
+      {h.disabled.length > 0 && <Alert kind="warn">SMS hizi za vikundi <b>zimezimwa</b>, kwa hiyo hazitumwi kabisa: {h.disabled.map((x: Row) => x.label).join(' · ')}.
+        {has('system.manage') ? <span style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          <input className="input" type="password" placeholder="Nenosiri lako" value={pw} onChange={(e) => setPw(e.target.value)} style={{ maxWidth: 220 }} />
+          <Button size="sm" busy={act.busy} disabled={!pw} onClick={enable}>Washa SMS zote za vikundi</Button>{act.error && <span style={{ color: 'var(--danger, #b42318)' }}>{act.error}</span>}</span>
+          : <> Mwombe Owner aziwashe kwenye SMS Center.</>}</Alert>}
+      {h.errors.length > 0 && <Alert>SMS {group ? 'za kikundi hiki ' : 'za vikundi '}zilizoshindwa (siku 7): {h.errors.map((e: Row) => `${e.error} (mara ${e.n})`).join(' · ')}</Alert>}
+      {c.queued > 0 && <Alert kind="warn">SMS {c.queued} ziko kwenye foleni na bado hazijatumwa. Zinatumwa ndani ya dakika moja; zikibaki, angalia SMS Center.</Alert>}
+      {c.waiting > 0 && <Alert kind="warn">SMS {c.waiting} zinasubiri asubuhi (saa za utulivu, usiku) — zitatumwa zenyewe.</Alert>}
+    </div>
   );
 }
 

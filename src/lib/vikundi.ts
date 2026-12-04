@@ -20,7 +20,8 @@ import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { db, schema, type DbOrTx } from '../db';
 import { D, fmt2, tshText } from './money';
 import { badRequest, conflict, notFound } from './errors';
-import { enqueue, sendNow, smsEnabled, type SmsMessage } from './sms';
+import { enqueue, scheduleFlush, sendNow, smsEnabled, smsProvider, type SmsMessage } from './sms';
+import { SMS_KINDS } from './sms-kinds';
 import { getSetting } from './settings';
 import { TeePayError } from './teepay';
 import { type AblinerTxn } from './abliner';
@@ -189,6 +190,34 @@ export async function resendAccess(memberId: string, o: { screen?: boolean } = {
   return { ...d, member: m, phone: person.phone };
 }
 
+const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'] as const;
+/**
+ * Afya ya SMS za vikundi (Owner): swichi kuu, aina zilizozimwa, mtoa huduma, na SMS za karibuni (zilizosubiri / zilizoshindwa na sababu).
+ * groupId: SMS za kikundi hicho tu (kwa namba za wanachama wake).
+ */
+export async function vikundiSmsHealth(groupId?: string) {
+  const [sw, ev] = await Promise.all([getSetting('switches', { fresh: true }), getSetting('sms.events', { fresh: true })]);
+  const phones = groupId ? (await db.execute<{ phone: string }>(sql`select p.phone from vikundi_members m join vikundi_people p on p.id = m.person_id where m.group_id = ${groupId}`)).rows.map((r) => r.phone) : null;
+  if (phones && !phones.length) phones.push('-');
+  const scope = phones ? sql`and phone in (${sql.join(phones.map((p) => sql`${p}`), sql`, `)})` : sql``;
+  const kinds = sql.join(VK_KINDS.map((k) => sql`${k}`), sql`, `);
+  const [c] = (await db.execute<{ sent: number; delivered: number; queued: number; waiting: number; failed: number; skipped: number }>(sql`
+    select count(*) filter (where status = 'SENT')::int as sent, count(*) filter (where status = 'DELIVERED')::int as delivered,
+      count(*) filter (where status = 'QUEUED' and (send_after is null or send_after <= now()))::int as queued,
+      count(*) filter (where status = 'QUEUED' and send_after > now())::int as waiting,
+      count(*) filter (where status = 'FAILED')::int as failed, count(*) filter (where status = 'SKIPPED')::int as skipped
+    from sms_logs where kind in (${kinds}) and created_at > now() - interval '7 days' ${scope}`)).rows;
+  const errors = (await db.execute<{ error: string; n: number; last: string }>(sql`
+    select error, count(*)::int as n, max(created_at) as last from sms_logs
+    where kind in (${kinds}) and status in ('FAILED', 'SKIPPED') and error is not null and created_at > now() - interval '7 days' ${scope}
+    group by error order by max(created_at) desc limit 5`)).rows;
+  return {
+    mainSwitch: !!sw.sms, provider: smsProvider(),
+    disabled: VK_KINDS.filter((k) => !ev[k]).map((k) => ({ kind: k, label: SMS_KINDS[k].label })),
+    last7Days: c, errors,
+  };
+}
+
 /** Hali ya SMS ya mwisho ya kuingia (uanachama / PIN) kwa kila namba — Owner tu */
 export async function lastAccessSms(phones: string[]) {
   if (!phones.length) return {} as Record<string, { status: string; error: string | null; at: string }>;
@@ -277,7 +306,7 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
     return u ?? p;
   }
   const remote = c;
-  return db.transaction(async (tx) => {
+  const done = await db.transaction(async (tx) => {
     await tx.execute(sql`select 1 from vikundi_payments where id = ${p.id} for update`);
     const [cur] = await tx.select().from(VP).where(eq(VP.id, p.id));
     if (cur.status === 'SUCCEEDED') return cur;
@@ -320,6 +349,9 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
     }
     return u;
   });
+  // SMS zilizowekwa kwenye foleni ndani ya muamala zinatumwa mara baada ya commit (si kusubiri kazi ya kila dakika)
+  scheduleFlush(300);
+  return done;
 }
 
 type VkKind = 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT' | 'VIKUNDI_NEW_MEMBER' | 'VIKUNDI_CONTRIB_ALL';

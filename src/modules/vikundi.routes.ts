@@ -16,7 +16,7 @@ import { db, schema } from '../db';
 import { env } from '../config/env';
 import { ah, phoneSchema, uuidParam } from '../lib/http';
 import { AppError, badRequest, conflict, forbidden, notFound } from '../lib/errors';
-import { sendNow } from '../lib/sms';
+import { scheduleFlush, sendNow } from '../lib/sms';
 import { D, fmt2 } from '../lib/money';
 import { lockMinutes, weakPin } from './farmer.routes';
 import {
@@ -294,6 +294,7 @@ vikundiRouter.post('/groups/:id/members', pinChanged, ah(async (req, res) => {
     await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, byMember: m.memberNo }, ip: req.ip ?? null });
     return r;
   });
+  scheduleFlush(300); // SMS ya mwanachama mpya kwa wanachama wote (foleni) baada ya commit
   const d = await sendWelcome(r);
   res.status(201).json({ member: { id: r.member.id, memberNo: r.member.memberNo, status: r.member.status }, delivery: { status: d.status, error: d.error, pin: d.pin } });
 }));

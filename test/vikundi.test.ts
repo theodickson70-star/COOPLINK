@@ -358,4 +358,13 @@ test('Mwenyekiti anamlipia mwanachama ada ya usajili na mchango; wengine hawawez
   const old = await call('GET', `/api/v1/vikundi/groups/${groupId}/report?month=2020-01`, chair);
   assert.equal(old.body.monthlyReport.payments.length, 0, 'mwezi usio na michango');
   assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/report?month=2020-13`, chair)).status, 400);
+  // Owner anaona hali ya SMS: risiti ya kila malipo na aina zilizozimwa
+  const od = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
+  assert.ok(od.payments.find((x: any) => x.id === c.id).receiptSms, 'SMS ya risiti imerekodiwa');
+  assert.ok(od.smsHealth.mainSwitch && Array.isArray(od.smsHealth.disabled));
+  const off = await call('PUT', '/api/v1/owner/sms/events', owner, { events: { VIKUNDI_CONTRIB_ALL: false }, confirmPassword: 'OwnerPass2026' });
+  assert.equal(off.status, 200, JSON.stringify(off.body));
+  const od2 = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
+  assert.ok(od2.smsHealth.disabled.some((x: any) => x.kind === 'VIKUNDI_CONTRIB_ALL'), 'aina iliyozimwa inaonyeshwa');
+  assert.equal((await call('PUT', '/api/v1/owner/sms/events', owner, { events: { VIKUNDI_CONTRIB_ALL: true }, confirmPassword: 'OwnerPass2026' })).status, 200);
 });

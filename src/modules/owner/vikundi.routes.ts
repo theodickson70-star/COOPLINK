@@ -4,6 +4,7 @@
 //  ulioidhinishwa na viongozi wa kikundi. Fedha zinawekwa "zimelipwa" TU kwa kumbukumbu ya muamala halisi.
 // =====================================================================
 import { Router } from 'express';
+import { scheduleFlush } from '../../lib/sms';
 import { z } from 'zod';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../../db';
@@ -13,7 +14,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -34,7 +35,7 @@ ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, r
       count(*) filter (where kind = 'JOIN_FEE')::int as "joinCount"
     from vikundi_payments where status = 'SUCCEEDED'`)).rows;
   const [q] = (await db.execute<{ n: number; total: string }>(sql`select count(*)::int as n, coalesce(sum(amount),0)::text as total from vikundi_expenses where status = 'APPROVED'`)).rows;
-  res.json({ groups: rows, totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee });
+  res.json({ groups: rows, totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee, smsHealth: await vikundiSmsHealth() });
 }));
 
 const leader = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema });
@@ -110,7 +111,13 @@ ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req,
   ]);
   // hali ya SMS ya kuingia (uanachama / PIN) ya kila mwanachama: imefika / imeshindwa na sababu
   const sms = await lastAccessSms(members.map((m) => m.phone));
-  res.json({ group: g, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance, payments: payments.rows, expenses, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
+  // SMS ya risiti ya kila malipo (imefika / imeshindwa / haikutumwa)
+  const ids = (payments.rows as { id: string }[]).map((p) => p.id);
+  const rsms = ids.length ? Object.fromEntries((await db.execute<{ ref: string; status: string; error: string | null }>(sql`
+    select distinct on (reference_id) reference_id as ref, status::text as status, error from sms_logs
+    where kind = 'VIKUNDI_RECEIPT' and reference_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) order by reference_id, created_at desc`)).rows.map((r) => [r.ref, r])) : {};
+  res.json({ group: g, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance,
+    payments: (payments.rows as { id: string }[]).map((p) => ({ ...p, receiptSms: rsms[p.id] ?? null })), expenses, smsHealth: await vikundiSmsHealth(g.id), roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
 }));
 
 ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(async (req, res) => {
@@ -123,6 +130,7 @@ ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(
     await audit(tx, req, { action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, role: b.role } });
     return r;
   });
+  scheduleFlush(300); // SMS ya mwanachama mpya kwa wanachama wote (foleni) baada ya commit
   const d = await sendWelcome(r);
   res.status(201).json({ member: r.member, delivery: { status: d.status, error: d.error, pin: d.pin } });
 }));
