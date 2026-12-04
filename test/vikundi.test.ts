@@ -318,13 +318,24 @@ test('Mwenyekiti anamlipia mwanachama ada ya usajili na mchango; wengine hawawez
   assert.match(sms.message, /mchango TSh 3,000 umelipwa na \w+/, 'mwanachama anajulishwa nani amelipa');
   assert.ok(sms.message.length <= 160);
   // viongozi wanajulishwa malipo (isipokuwa Mwenyekiti aliyelipa)
-  const al = (await db.execute<{ phone: string; message: string }>(sql`select phone, message from sms_logs where kind = 'VIKUNDI_PAY_ALERT' and reference_id = ${c.id}`)).rows;
-  assert.deepEqual(al.map((x) => x.phone).sort(), [L.KATIBU, L.MWEKA_HAZINA].sort(), 'Katibu na Mweka hazina wanapata SMS');
-  assert.match(al[0].message, /Zawadi Hamisi \(VK-\d{4}-\d{2}\) amelipa mchango TSh 3,000/);
+  const al = (await db.execute<{ phone: string; message: string }>(sql`select phone, message from sms_logs where kind = 'VIKUNDI_PAY_ALERT' and reference_id = ${fee.id}`)).rows;
+  assert.deepEqual(al.map((x) => x.phone).sort(), [L.KATIBU, L.MWEKA_HAZINA].sort(), 'ada: Katibu na Mweka hazina wanapata SMS');
+  assert.match(al[0].message, /Zawadi Hamisi \(VK-\d{4}-\d{2}\) amelipa ada ya usajili TSh 1,240/);
+  // mchango: wanachama WOTE hai wanajulishwa (isipokuwa aliyelipiwa na Mwenyekiti aliyelipa); viongozi hawapati SMS ya pili
+  const all = (await db.execute<{ phone: string; message: string }>(sql`select phone, message from sms_logs where kind = 'VIKUNDI_CONTRIB_ALL' and reference_id = ${c.id}`)).rows;
+  const active = (await db.execute<{ phone: string }>(sql`select p.phone from vikundi_members m join vikundi_people p on p.id = m.person_id where m.group_id = ${groupId} and m.status = 'ACTIVE'`)).rows.map((x) => x.phone);
+  assert.deepEqual(all.map((x) => x.phone).sort(), active.filter((x) => x !== p && x !== L.MWENYEKITI).sort(), 'wanachama wote hai');
+  assert.match(all[0].message, /Zawadi Hamisi \(VK-\d{4}-\d{2}\) amechangia TSh 3,000 na \w+\. Salio la kikundi sasa/);
+  assert.ok(all[0].message.length <= 160);
+  assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_PAY_ALERT' and reference_id = ${c.id}`)).rows[0].n, 0, 'hakuna SMS mbili kwa viongozi');
 
   // Ripoti ya Mwenyekiti: waliosajiliwa, waliolipa ada, wanaodaiwa
   const pend = await call('POST', `/api/v1/vikundi/groups/${groupId}/members`, chair, { name: 'Musa Haji', phone: loc(ph()) });
   assert.equal(pend.status, 201);
+  // mwanachama mpya: wanachama wote hai wanajulishwa
+  const nm = (await db.execute<{ phone: string; message: string }>(sql`select phone, message from sms_logs where kind = 'VIKUNDI_NEW_MEMBER' and reference_id = ${pend.body.member.id}`)).rows;
+  assert.equal(nm.length, active.length, 'kila mwanachama hai anapata SMS ya mwanachama mpya');
+  assert.match(nm[0].message, /Mwanachama mpya: Musa Haji \(VK-\d{4}-\d{2}\) amesajiliwa/);
   assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/report`, treasurer)).status, 403, 'Mwenyekiti tu');
   const rep = await call('GET', `/api/v1/vikundi/groups/${groupId}/report`, chair);
   assert.equal(rep.status, 200, JSON.stringify(rep.body));

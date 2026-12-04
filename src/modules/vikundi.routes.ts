@@ -20,7 +20,7 @@ import { sendNow } from '../lib/sms';
 import { D, fmt2 } from '../lib/money';
 import { lockMinutes, weakPin } from './farmer.routes';
 import {
-  abandonVikundiPayment, addMember, resendAccess, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
+  abandonVikundiPayment, addMember, resendAccess, smsNewMember, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
   smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
 } from '../lib/vikundi';
 import { TeePayError } from '../lib/teepay';
@@ -268,6 +268,7 @@ vikundiRouter.post('/groups/:id/members', pinChanged, ah(async (req, res) => {
   const who = await vkName(b.phone, b.name);
   const r = await db.transaction(async (tx) => {
     const r = await addMember(tx, { groupId: id, name: who.name, phone: b.phone, role: 'MWANACHAMA', byMemberId: m.id, verified: who.verified });
+    await smsNewMember(tx, r);
     await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, byMember: m.memberNo }, ip: req.ip ?? null });
     return r;
   });

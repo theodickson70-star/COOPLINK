@@ -35,6 +35,8 @@ export const SMS_KINDS = {
   VIKUNDI_ACCESS: { group: 'VIKUNDI', label: 'Uanachama wa kikundi na PIN ya kuingia', who: 'Wanachama wa COOPLINK VIKUNDI', urgent: true, desc: 'Mwanachama akiongezwa kwenye kikundi (au akiomba PIN mpya): jinsi ya kuingia, PIN (kwa mtu mpya tu) na ada ya usajili. PIN haihifadhiwi kwenye kumbukumbu.' },
   VIKUNDI_RECEIPT: { group: 'VIKUNDI', label: 'Risiti ya ada ya usajili / mchango', who: 'Mwanachama aliyelipa', urgent: true, desc: 'Malipo ya simu yakithibitishwa: kiasi, namba ya risiti, jumla ya michango yake na salio la kikundi.' },
   VIKUNDI_PAY_ALERT: { group: 'VIKUNDI', label: 'Taarifa ya malipo kwa viongozi', who: 'Mwenyekiti, Katibu na Mweka hazina', urgent: true, desc: 'Mwanachama akilipa ada ya usajili au mchango: viongozi wa kikundi wanajulishwa nani amelipa, kiasi, risiti na salio la kikundi.' },
+  VIKUNDI_NEW_MEMBER: { group: 'VIKUNDI', label: 'Mwanachama mpya (kwa wanachama wote)', who: 'Wanachama wote hai wa kikundi', urgent: false, desc: 'Mwanachama mpya akisajiliwa kwenye kikundi: wanachama wote wanajulishwa jina lake na namba yake ya uanachama.' },
+  VIKUNDI_CONTRIB_ALL: { group: 'VIKUNDI', label: 'Mchango uliolipwa (kwa wanachama wote)', who: 'Wanachama wote hai wa kikundi', urgent: false, desc: 'Mwanachama akilipa mchango: wanachama wote wanajulishwa nani amechangia, kiasi na salio jipya la kikundi.' },
   VIKUNDI_EXPENSE: { group: 'VIKUNDI', label: 'Matumizi / msaada wa kikundi', who: 'Viongozi na wanachama wote', urgent: false, desc: 'Ombi jipya la matumizi (kwa viongozi wanaotakiwa kuidhinisha), likiidhinishwa na viongozi watatu au likikataliwa, na fedha zikitolewa (kwa wanachama wote, pamoja na salio jipya).' },
   // ---- Matangazo ----
   CHAMA_BROADCAST: { group: 'BROADCAST', label: 'Matangazo na taarifa za vikao (chama)', who: 'Wakulima (wote / kijiji / kikundi)', urgent: false, desc: 'Meneja anatuma tangazo au taarifa ya kikao kwa wakulima — kikomo cha SMS kwa mwezi kinawekwa na Owner.' },
@@ -53,10 +55,10 @@ export type SmsKind = keyof typeof SMS_KINDS;
  *   STAFF  -> Sender ID ya CoopLink (COOPLINK): wafanyakazi wa CoopLink na watumishi wote wa vyama
  */
 export type SmsAudience = 'FARMER' | 'STAFF';
-const STAFF_KINDS: SmsKind[] = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_EXPENSE', 'STOCK_ALERT', 'DAILY_SUMMARY', 'LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE'];
+const STAFF_KINDS: SmsKind[] = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'STOCK_ALERT', 'DAILY_SUMMARY', 'LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE'];
 export const smsAudience = (kind: SmsKind | string | null | undefined): SmsAudience =>
   kind && STAFF_KINDS.includes(kind as SmsKind) ? 'STAFF' : kind && kind in SMS_KINDS ? 'FARMER' : 'STAFF';
 export const SMS_GROUPS: Record<string, string> = { OTP: 'OTP na usalama', FARMER: 'Taarifa kwa mkulima', GROUP: 'Vikundi (dhamana ya chama)', VIKUNDI: 'COOPLINK VIKUNDI', CHAMA: 'Taarifa kwa watumishi wa chama', BROADCAST: 'Matangazo na tahadhari' };
 /** Zilizokuwa zikitumika kabla ya swichi hizi zinaanza zikiwa wazi; mpya zote zimefungwa mpaka Owner aziwashe. */
-export const SMS_EVENT_DEFAULTS = Object.fromEntries((Object.keys(SMS_KINDS) as SmsKind[]).map((k) => [k, ['SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'SYSTEM_ALERT', 'STAFF_CREDENTIALS', 'STAFF_ALERT', 'OVERSIGHT_NOTICE', 'VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_EXPENSE'].includes(k)])) as Record<SmsKind, boolean>;
+export const SMS_EVENT_DEFAULTS = Object.fromEntries((Object.keys(SMS_KINDS) as SmsKind[]).map((k) => [k, ['SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'SYSTEM_ALERT', 'STAFF_CREDENTIALS', 'STAFF_ALERT', 'OVERSIGHT_NOTICE', 'VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE'].includes(k)])) as Record<SmsKind, boolean>;
 

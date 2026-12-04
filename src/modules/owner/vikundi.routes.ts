@@ -13,7 +13,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, lastAccessSms, resendAccess, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -119,6 +119,7 @@ ownerVikundiRouter.post('/:id/members', requirePermission('vikundi.manage'), ah(
   const who = await vkName(b.phone, b.name);
   const r = await db.transaction(async (tx) => {
     const r = await addMember(tx, { groupId: id, name: who.name, phone: b.phone, role: b.role, byUserId: req.auth!.userId, verified: who.verified });
+    await smsNewMember(tx, r);
     await audit(tx, req, { action: 'VIKUNDI_MEMBER_ADD', entity: 'VikundiMember', entityId: r.member.id, after: { groupId: id, memberNo: r.member.memberNo, role: b.role } });
     return r;
   });
