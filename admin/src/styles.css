@@ -3092,3 +3092,12 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
   .vk-rep-table thead { display: table-header-group; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+.vk-rep-h2row { display: flex; justify-content: space-between; align-items: end; gap: 10px; flex-wrap: wrap; }
+.vk-rep-h2row label { display: grid; gap: 4px; font-size: 12px; color: #5b6b62; }
+.vk-rep-h2row input { width: auto; padding: 6px 10px; }
+.vk-report h3 { font-size: 13px; margin: 14px 0 6px; color: #2c3d33; }
+.vk-rep-grid td.vk-g-ok { background: #e6f4ea; }
+.vk-rep-grid td.vk-g-part { background: #fdf3d7; }
+.vk-rep-grid td.vk-g-no { color: #b42318; }
+.vk-rep-grid td.vk-g-na { color: #9aa79f; }

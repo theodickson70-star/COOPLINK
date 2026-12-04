@@ -413,8 +413,9 @@ const FREQ: Record<string, string> = { MONTHLY: 'kila mwezi', WEEKLY: 'kila wiki
 function Report({ gid, onClose }: { gid: string; onClose: () => void }) {
   const [d, setD] = useState<Row | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [part, setPart] = useState<'all' | 'reg' | 'paid' | 'owe'>('all');
-  useEffect(() => { vapi<Row>(`/groups/${gid}/report`).then(setD).catch((e) => setErr((e as Error).message)); }, [gid]);
+  const [part, setPart] = useState<'all' | 'reg' | 'paid' | 'owe' | 'month'>('all');
+  const [month, setMonth] = useState('');
+  useEffect(() => { vapi<Row>(`/groups/${gid}/report${month ? `?month=${month}` : ''}`).then(setD).catch((e) => setErr((e as Error).message)); }, [gid, month]);
   useEffect(() => {
     if (!d) return;
     const t = document.title;
@@ -433,7 +434,7 @@ function Report({ gid, onClose }: { gid: string; onClose: () => void }) {
       <div className="no-print vk-report-bar">
         <Button variant="ghost" onClick={onClose}>← Rudi</Button>
         <select className="input" value={part} onChange={(e) => setPart(e.target.value as typeof part)} aria-label="Sehemu za ripoti">
-          <option value="all">Ripoti kamili</option><option value="reg">Waliojisajili tu</option><option value="paid">Waliolipa ada tu</option><option value="owe">Wanaodaiwa tu</option>
+          <option value="all">Ripoti kamili</option><option value="reg">Waliojisajili tu</option><option value="paid">Waliolipa ada tu</option><option value="owe">Wanaodaiwa tu</option><option value="month">Michango ya mwezi tu</option>
         </select>
         <Button onClick={() => window.print()}>Pakua PDF / Chapisha</Button>
       </div>
@@ -471,9 +472,59 @@ function Report({ gid, onClose }: { gid: string; onClose: () => void }) {
             <tfoot><tr><td colSpan={4}>Jumla</td><td className="num">{tsh(s.feeOwed)}</td>{regular && <td className="num">{tsh(s.contribOwed)}</td>}<td className="num">{tsh(s.owed)}</td></tr></tfoot></table>}
           {regular ? <p className="vk-rep-note">Deni la michango = mchango wa kawaida ({tsh(g.contributionAmount)} {FREQ[g.contributionFrequency]}) kwa kila kipindi tangu mwanachama alipolipa ada ya usajili, ukijumuisha kipindi cha sasa, ukitoa alichokwisha changia.</p>
             : <p className="vk-rep-note">Kikundi hiki hakina mchango wa kawaida uliopangwa, kwa hiyo deni ni ada ya usajili tu.</p>}</section>}
+        {(part === 'all' || part === 'month') && <MonthSection r={d.monthlyReport} members={live} num={part === 'all' ? '4. ' : ''} onMonth={setMonth} />}
         <footer className="vk-rep-foot"><div>Sahihi ya Mwenyekiti: ______________________</div><div>Sahihi ya Mweka hazina: ______________________</div>
           <small>Ripoti hii imetolewa na mfumo wa CoopLink. Takwimu zinatoka kwenye malipo yaliyothibitishwa kwa simu.</small></footer>
       </article>
     </div>
+  );
+}
+
+const monthName = (ym: string) => { const [y, m] = ym.split('-').map(Number); return `${MONTHS[m - 1]} ${y}`; };
+/** Michango ya mwezi: waliolipa (kiasi, tarehe, risiti), ambao hawajalipa, na mwenendo wa miezi 6 */
+function MonthSection({ r, members, num, onMonth }: { r: Row; members: Row[]; num: string; onMonth: (m: string) => void }) {
+  const exp = r.expected ? Number(r.expected) : null;
+  const monthly = r.frequency === 'MONTHLY' && exp;
+  const ym = (d: string | null) => (d ? new Date(new Date(d).getTime() + 3 * 3600_000).toISOString().slice(0, 7) : null);
+  const cell = (id: string, mo: string) => (r.grid as Row[]).find((g) => g.memberId === id && g.month === mo);
+  // waliopaswa kuchangia mwezi huo: wanachama hai waliojiunga kabla ya mwisho wa mwezi
+  const due = members.filter((x) => x.status === 'ACTIVE' && (!x.joinedAt || (ym(x.joinedAt) ?? '') <= r.month));
+  const paid = due.map((x) => ({ x, c: cell(x.id, r.month) })).filter((p) => p.c);
+  const unpaid = due.filter((x) => !cell(x.id, r.month) || (monthly && Number(cell(x.id, r.month)!.amount) < exp!));
+  const total = (r.payments as Row[]).reduce((t, p) => t + Number(p.amount), 0);
+  return (
+    <section>
+      <div className="vk-rep-h2row"><h2>{num}Michango ya mwezi — {monthName(r.month)}</h2>
+        <label className="no-print">Chagua mwezi <input type="month" className="input" value={r.month} onChange={(e) => e.target.value && onMonth(e.target.value)} /></label></div>
+      <div className="vk-rep-kpis">
+        <div><span>Waliochangia</span><strong>{paid.length} / {due.length}</strong></div>
+        <div><span>Hawajachangia{monthly ? ' / hawajakamilisha' : ''}</span><strong>{unpaid.length}</strong></div>
+        <div><span>Kilichokusanywa</span><strong>{tsh(total)}</strong></div>
+        {monthly && <div><span>Kilichotarajiwa</span><strong>{tsh(exp! * due.length)}</strong></div>}
+      </div>
+      <h3>Waliochangia ({(r.payments as Row[]).length} malipo)</h3>
+      {(r.payments as Row[]).length === 0 ? <p className="muted">Hakuna mchango uliolipwa mwezi huu.</p> :
+      <table className="vk-rep-table"><thead><tr><th>#</th><th>Namba</th><th>Jina</th><th>Tarehe</th><th>Risiti</th><th>Simu iliyolipa</th><th className="num">Kiasi</th></tr></thead>
+        <tbody>{(r.payments as Row[]).map((p, i) => { const x = members.find((y) => y.id === p.memberId); return (
+          <tr key={i}><td>{i + 1}</td><td>{x?.memberNo ?? '-'}</td><td>{x?.name ?? '-'}{p.byOther && <small>alilipiwa na {p.payerName}</small>}</td><td>{dateTime(p.paidAt)}</td><td>{p.receiptNo ?? '-'}</td><td>{p.phone}</td><td className="num">{tsh(p.amount)}</td></tr>); })}</tbody>
+        <tfoot><tr><td colSpan={6}>Jumla</td><td className="num">{tsh(total)}</td></tr></tfoot></table>}
+      <h3>Hawajachangia{monthly ? ' au hawajakamilisha' : ''} ({unpaid.length})</h3>
+      {unpaid.length === 0 ? <p className="muted">Wote wamechangia mwezi huu.</p> :
+      <table className="vk-rep-table"><thead><tr><th>#</th><th>Namba</th><th>Jina</th><th>Simu</th><th className="num">Amelipa</th>{monthly && <th className="num">Anadaiwa mwezi huu</th>}</tr></thead>
+        <tbody>{unpaid.map((x, i) => { const c = cell(x.id, r.month); const got = c ? Number(c.amount) : 0; return (
+          <tr key={x.id}><td>{i + 1}</td><td>{x.memberNo}</td><td>{x.name}</td><td>{x.phone}</td><td className="num">{got ? tsh(got) : '-'}</td>{monthly && <td className="num"><b>{tsh(exp! - got)}</b></td>}</tr>); })}</tbody></table>}
+      <h3>Mwenendo wa michango (miezi 6)</h3>
+      <table className="vk-rep-table vk-rep-grid"><thead><tr><th>Jina</th>{(r.months as string[]).map((mo) => <th key={mo} className="num">{MONTHS[Number(mo.slice(5)) - 1].slice(0, 3)} {mo.slice(2, 4)}</th>)}<th className="num">Jumla</th></tr></thead>
+        <tbody>{members.filter((x) => x.status === 'ACTIVE').map((x) => {
+          let t = 0;
+          return <tr key={x.id}><td>{x.name}<small>{x.memberNo}</small></td>{(r.months as string[]).map((mo) => {
+            const c = cell(x.id, mo); if (c) t += Number(c.amount);
+            const before = x.joinedAt && (ym(x.joinedAt) ?? '') > mo;
+            const short = monthly && c && Number(c.amount) < exp!;
+            return <td key={mo} className={`num ${c ? (short ? 'vk-g-part' : 'vk-g-ok') : before ? 'vk-g-na' : 'vk-g-no'}`}>{c ? Number(c.amount).toLocaleString('en-US') : before ? '·' : '✗'}</td>;
+          })}<td className="num"><b>{t.toLocaleString('en-US')}</b></td></tr>;
+        })}</tbody></table>
+      <p className="vk-rep-note">Kiasi ni kwa shilingi. ✗ = hakuchangia mwezi huo · = alikuwa bado hajajiunga.{monthly ? ` Rangi ya njano = amechangia chini ya mchango wa kawaida (${tsh(exp!)}).` : ''}</p>
+    </section>
   );
 }

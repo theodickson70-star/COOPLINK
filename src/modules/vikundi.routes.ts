@@ -214,6 +214,7 @@ vikundiRouter.post('/payments/:id/abandon', ah(async (req, res) => {
  */
 vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
+  const { month: qMonth } = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() }).parse(req.query);
   const { m, g } = await myMembership(req, id);
   if (m.role !== 'MWENYEKITI' || m.status !== 'ACTIVE') throw forbidden('Ripoti hii ni ya Mwenyekiti wa kikundi');
   const rows = (await db.execute<{ id: string; memberNo: string; name: string; phone: string; role: string; status: string; createdAt: string; joinedAt: string | null;
@@ -246,6 +247,22 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
     return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), owed: fmt2(feeOwed.plus(contribOwed)) };
   });
   const live = members.filter((x) => x.status !== 'LEFT');
+  // michango ya kila mwezi (saa za Afrika Mashariki): miezi 6 iliyopita + mwezi uliochaguliwa
+  const nowMonth = eat(now).toISOString().slice(0, 7);
+  const month = qMonth ?? nowMonth;
+  const monthly = (await db.execute<{ memberId: string; month: string; amount: string; count: number }>(sql`
+    select member_id as "memberId", to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') as month, sum(amount)::text as amount, count(*)::int as count
+    from vikundi_payments where group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'
+      and paid_at >= (date_trunc('month', now() at time zone 'Africa/Dar_es_Salaam') - interval '5 months') at time zone 'Africa/Dar_es_Salaam'
+       or (group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED' and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month})
+    group by 1, 2`)).rows;
+  const payments = (await db.execute<{ memberId: string; amount: string; paidAt: string; receiptNo: string | null; phone: string; payerName: string | null; byOther: boolean }>(sql`
+    select member_id as "memberId", amount::text, paid_at as "paidAt", receipt_no as "receiptNo", phone, payer_name as "payerName",
+      (created_by_member_id is not null and created_by_member_id <> member_id) as "byOther"
+    from vikundi_payments where group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'
+      and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month} order by paid_at`)).rows;
+  const months: string[] = [];
+  for (let i = 5; i >= 0; i--) { const d = eat(now); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - i); months.push(d.toISOString().slice(0, 7)); }
   const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
   res.json({
     group: { id: g.id, code: g.code, name: g.name, type: g.type, region: g.region, district: g.district, joinFee: g.joinFee, contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency },
@@ -256,6 +273,11 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
       owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), left: members.length - live.length,
     },
     members,
+    monthlyReport: {
+      month, months, expected: per ? fmt2(per) : null, frequency: g.contributionFrequency,
+      grid: monthly.map((r) => ({ memberId: r.memberId, month: r.month, amount: fmt2(r.amount), count: r.count })),
+      payments: payments.map((p) => ({ ...p, amount: fmt2(p.amount), phone: local(p.phone) })),
+    },
   });
 }));
 

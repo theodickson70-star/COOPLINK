@@ -347,4 +347,15 @@ test('Mwenyekiti anamlipia mwanachama ada ya usajili na mchango; wengine hawawez
   assert.equal(mu.owed, '1240.00', 'hadaiwi michango kabla ya kulipa ada');
   assert.ok(rep.body.summary.feeUnpaid >= 1 && rep.body.summary.registered === rep.body.members.filter((x: any) => x.status !== 'LEFT').length);
   assert.ok(!rep.body.members.some((x: any) => /^255/.test(x.phone)), 'simu kwa muundo wa 07..');
+  // michango ya mwezi
+  const mr = rep.body.monthlyReport;
+  assert.match(mr.month, /^\d{4}-\d{2}$/);
+  assert.equal(mr.months.length, 6);
+  const zp = mr.payments.find((x: any) => x.memberId === mid);
+  assert.equal(zp.amount, '3000.00');
+  assert.equal(zp.byOther, true, 'alilipiwa na Mwenyekiti');
+  assert.ok(mr.grid.some((x: any) => x.memberId === mid && x.month === mr.month && x.amount === '3000.00'));
+  const old = await call('GET', `/api/v1/vikundi/groups/${groupId}/report?month=2020-01`, chair);
+  assert.equal(old.body.monthlyReport.payments.length, 0, 'mwezi usio na michango');
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/report?month=2020-13`, chair)).status, 400);
 });
