@@ -123,6 +123,10 @@ test('Owner anafungua kikundi na viongozi; viongozi wanapata PIN kwa SMS', async
   assert.equal(one.status, 400, 'huduma ya majina ikiwa haipo, jina kamili linaandikwa');
   const dup = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'X', type: 'FAMILIA', leaders: { MWENYEKITI: { name: 'Juma Ali', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWENYEKITI) } } });
   assert.equal(dup.status, 400, 'kila kiongozi na simu yake');
+  // mfanyakazi wa CoopLink anayesimamia vikundi (na mmoja asiye na ruhusa hiyo)
+  const fin = ph(), tech = ph();
+  await db.execute(sql`insert into users (full_name, phone, role, password_hash, must_change_password) values ('Fedha Vikundi', ${fin}, 'FINANCE_MANAGER', ${await hashPassword('Staff12345')}, false)`);
+  await db.execute(sql`insert into users (full_name, phone, role, password_hash, must_change_password) values ('Tech Vikundi', ${tech}, 'TECH_SUPPORT', ${await hashPassword('Staff12345')}, false)`);
   const r = await call('POST', '/api/v1/owner/vikundi', owner, {
     name: `Familia ya Mzee Juma ${RUN}`, type: 'FAMILIA', contributionAmount: 10000, contributionFrequency: 'MONTHLY', approvalsRequired: 1,
     leaders: { MWENYEKITI: { name: 'Juma Ali', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } },
@@ -132,6 +136,12 @@ test('Owner anafungua kikundi na viongozi; viongozi wanapata PIN kwa SMS', async
   assert.match(r.body.group.code, /^VK-\d{4}$/);
   assert.equal(r.body.group.joinFee, '1240.00', 'ada ya usajili kutoka mipangilio (1240)');
   assert.equal(r.body.delivery.length, 3);
+  // wafanyakazi wa CoopLink wenye ruhusa ya vikundi wanapata SMS ya kikundi kipya (sender COOPLINK); aliyesajili hapati
+  const st = (await db.execute<{ phone: string; message: string; sender_id: string | null }>(sql`select phone, message, sender_id from sms_logs where kind = 'STAFF_ALERT' and reference_id = ${groupId}`)).rows;
+  assert.ok(st.some((x) => x.phone === fin), 'Finance Manager anajulishwa');
+  assert.ok(!st.some((x) => x.phone === tech), 'asiye na ruhusa ya vikundi hajulishwi');
+  assert.ok(!st.some((x) => x.phone === ownerPhone), 'aliyesajili hajulishwi');
+  assert.match(st[0].message, /Kikundi kipya VK-\d{4} "Familia ya Mzee Juma .*" kimesajiliwa na Owner\. Mwenyekiti: Juma Ali 07\d{8}\./);
   assert.ok(r.body.delivery.every((d: any) => d.status === 'SENT' && d.pin === null), 'PIN inatumwa kwa SMS tu, Owner haioni');
   const d = await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner);
   assert.equal(d.body.members.length, 3);

@@ -14,7 +14,7 @@ import { sendFeeReminders } from '../modules/owner/finance-desk.routes';
 
 const eatHour = () => Number(new Date().toLocaleString('en-US', { timeZone: 'Africa/Dar_es_Salaam', hour: 'numeric', hourCycle: 'h23' }));
 
-async function staffWith(perm: Permission) {
+export async function staffWith(perm: Permission) {
   const rows = await db.select({ id: schema.users.id, phone: schema.users.phone, role: schema.users.role, permissions: schema.users.permissions })
     .from(schema.users).where(and(inArray(schema.users.role, PLATFORM_ROLES), eq(schema.users.isActive, true)));
   return rows.filter((u) => effectivePermissions(u.role, u.permissions).includes(perm));

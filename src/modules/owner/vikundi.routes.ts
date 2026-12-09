@@ -4,7 +4,8 @@
 //  ulioidhinishwa na viongozi wa kikundi. Fedha zinawekwa "zimelipwa" TU kwa kumbukumbu ya muamala halisi.
 // =====================================================================
 import { Router } from 'express';
-import { scheduleFlush } from '../../lib/sms';
+import { enqueue, scheduleFlush } from '../../lib/sms';
+import { staffWith } from '../../lib/reminders';
 import { z } from 'zod';
 import { desc, eq, sql } from 'drizzle-orm';
 import { db, schema } from '../../db';
@@ -14,7 +15,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, local, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -68,8 +69,18 @@ ownerVikundiRouter.post('/', requirePermission('vikundi.manage'), ah(async (req,
       added.push(await addMember(tx, { groupId: g.id, name: names[role].name, phone: b.leaders[role].phone, role, byUserId: req.auth!.userId, verified: names[role].verified }));
     }
     await audit(tx, req, { action: 'VIKUNDI_GROUP_CREATE', entity: 'VikundiGroup', entityId: g.id, after: { code, name: g.name, type: g.type, joinFee: g.joinFee, leaders: phones.length } });
+    // wafanyakazi wa CoopLink wanaosimamia vikundi (ruhusa vikundi.read) wanajulishwa — isipokuwa aliyesajili
+    const staff = (await staffWith('vikundi.read')).filter((u) => u.id !== req.auth!.userId);
+    if (staff.length) {
+      const by = (await tx.query.users.findFirst({ where: eq(schema.users.id, req.auth!.userId), columns: { fullName: true } }))?.fullName.split(' ')[0] ?? 'CoopLink';
+      const chair = added.find((a) => a.member.role === 'MWENYEKITI')!;
+      const place = [g.district, g.region].filter(Boolean).join(', ');
+      const text = `CoopLink Vikundi: Kikundi kipya ${code} "${g.name.slice(0, 40)}"${place ? ` (${place})` : ''} kimesajiliwa na ${by}. Mwenyekiti: ${chair.person.name} ${local(chair.person.phone)}.`;
+      await enqueue(tx, staff.map((u) => ({ kind: 'STAFF_ALERT' as const, phone: u.phone, userId: u.id, text, referenceType: 'VikundiGroup', referenceId: g.id })));
+    }
     return g;
   });
+  scheduleFlush(300); // SMS kwa wafanyakazi wa CoopLink baada ya commit
   const delivery = [];
   for (const a of added) { const d = await sendWelcome(a); delivery.push({ role: a.member.role, phone: a.person.phone, status: d.status, pin: d.pin }); }
   res.status(201).json({ group: out, delivery });
