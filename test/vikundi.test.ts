@@ -117,18 +117,18 @@ before(async () => {
 after(async () => { server.close(); mockServer.close(); for (const k of ['TEEPAY_API_KEY', 'TEEPAY_WEBHOOK_SECRET', 'TEEPAY_BASE_URL']) delete process.env[k]; await pool.end(); });
 
 test('Owner anafungua kikundi na viongozi; viongozi wanapata PIN kwa SMS', async () => {
-  const bad = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'Familia ya Mzee Juma', type: 'FAMILIA', leaders: { MWENYEKITI: { name: 'Juma', phone: loc(L.MWENYEKITI) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } } });
+  const bad = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'Familia ya Mzee Juma', type: 'FRIENDS_FAMILY', leaders: { MWENYEKITI: { name: 'Juma', phone: loc(L.MWENYEKITI) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } } });
   assert.equal(bad.status, 400, 'viongozi watatu (Katibu pia) ni lazima');
-  const one = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'Familia ya Mzee Juma', type: 'FAMILIA', leaders: { MWENYEKITI: { name: 'Juma', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } } });
+  const one = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'Familia ya Mzee Juma', type: 'FRIENDS_FAMILY', leaders: { MWENYEKITI: { name: 'Juma', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } } });
   assert.equal(one.status, 400, 'huduma ya majina ikiwa haipo, jina kamili linaandikwa');
-  const dup = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'X', type: 'FAMILIA', leaders: { MWENYEKITI: { name: 'Juma Ali', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWENYEKITI) } } });
+  const dup = await call('POST', '/api/v1/owner/vikundi', owner, { name: 'X', type: 'FRIENDS_FAMILY', leaders: { MWENYEKITI: { name: 'Juma Ali', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWENYEKITI) } } });
   assert.equal(dup.status, 400, 'kila kiongozi na simu yake');
   // mfanyakazi wa CoopLink anayesimamia vikundi (na mmoja asiye na ruhusa hiyo)
   const fin = ph(), tech = ph();
   await db.execute(sql`insert into users (full_name, phone, role, password_hash, must_change_password) values ('Fedha Vikundi', ${fin}, 'FINANCE_MANAGER', ${await hashPassword('Staff12345')}, false)`);
   await db.execute(sql`insert into users (full_name, phone, role, password_hash, must_change_password) values ('Tech Vikundi', ${tech}, 'TECH_SUPPORT', ${await hashPassword('Staff12345')}, false)`);
   const r = await call('POST', '/api/v1/owner/vikundi', owner, {
-    name: `Familia ya Mzee Juma ${RUN}`, type: 'FAMILIA', contributionAmount: 10000, contributionFrequency: 'MONTHLY', approvalsRequired: 1,
+    name: `Familia ya Mzee Juma ${RUN}`, type: 'FRIENDS_FAMILY', contributionAmount: 10000, contributionFrequency: 'MONTHLY', approvalsRequired: 1,
     leaders: { MWENYEKITI: { name: 'Juma Ali', phone: loc(L.MWENYEKITI) }, KATIBU: { name: 'Neema Ali', phone: loc(L.KATIBU) }, MWEKA_HAZINA: { name: 'Asha Juma', phone: loc(L.MWEKA_HAZINA) } },
   });
   assert.equal(r.status, 201, JSON.stringify(r.body));

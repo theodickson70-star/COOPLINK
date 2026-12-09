@@ -24,6 +24,7 @@ import {
   smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
 } from '../lib/vikundi';
 import { TeePayError } from '../lib/teepay';
+import { computeShareout, decideLoan, decideShareout, isVicoba, loanView, requestLoan, requestShareout, vicobaState } from '../lib/vicoba';
 import { lookupEnabled, resolvePhoneName } from '../lib/name-lookup';
 
 export const vikundiRouter = Router();
@@ -148,7 +149,7 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
       x.payout_phone as "payoutPhone", p.name as "requestedBy"
       from vikundi_expenses x join vikundi_members rm on rm.id = x.requested_by_member_id join vikundi_people p on p.id = rm.person_id
       where x.group_id = ${g.id} order by x.created_at desc limit 100`),
-    db.select({ id: VP.id, kind: VP.kind, amount: VP.amount, status: VP.status, receiptNo: VP.receiptNo, paidAt: VP.paidAt, createdAt: VP.createdAt, phone: VP.phone, abandonedAt: VP.abandonedAt })
+    db.select({ id: VP.id, kind: VP.kind, amount: VP.amount, shares: VP.shares, status: VP.status, receiptNo: VP.receiptNo, paidAt: VP.paidAt, createdAt: VP.createdAt, phone: VP.phone, abandonedAt: VP.abandonedAt })
       .from(VP).where(eq(VP.memberId, m.id)).orderBy(desc(VP.createdAt)).limit(50),
     myStats(db, m.id),
   ]);
@@ -166,14 +167,99 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
     // uwazi: kila mtu anaona jumla ya michango ya kila mwanachama; simu kamili inaonekana kwa viongozi tu
     members: members.map((x) => ({ ...x, phone: leader ? local(x.phone) : `${local(x.phone).slice(0, 4)}•••${local(x.phone).slice(-2)}` })),
     expenses: expenses.rows, myPayments: mine, categories: VK_CATEGORIES, roles: VK_ROLES,
+    // VICOBA: mifuko, hisa zangu, mikopo (simu ya kupokea mkopo inaonekana kwa viongozi na mkopaji tu) na mgao
+    vicoba: isVicoba(g) ? await (async () => {
+      const v = await vicobaState(g, m.id);
+      return { ...v, loans: v.loans.map((l) => ({ ...l, payoutPhone: leader || l.memberId === m.id ? l.payoutPhone : null })) };
+    })() : null,
   });
+}));
+
+// ------------------------------ VICOBA: mikopo na mgao ------------------------------
+const vkPin = z.string().regex(/^\d{4,6}$/, 'Weka PIN yako kuthibitisha');
+async function checkPin(req: Request, pin: string) {
+  if (!(await bcrypt.compare(pin, req.vkPerson!.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN si sahihi');
+}
+
+/** Mwanachama anaomba mkopo (hadi mara 3 ya akiba ya hisa zake) */
+vikundiRouter.post('/groups/:id/loans', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ amount: z.coerce.number().int('Kiasi kiwe shilingi kamili'), months: z.coerce.number().int(), reason: z.string().trim().min(5, 'Eleza matumizi ya mkopo kwa ufupi').max(300),
+    payoutPhone: phoneSchema.optional(), pin: vkPin }).parse(req.body);
+  const { m, g } = await myMembership(req, id);
+  await checkPin(req, b.pin);
+  const l = await requestLoan(m, g, { amount: b.amount, months: b.months, reason: b.reason, payoutPhone: b.payoutPhone ?? req.vkPerson!.phone });
+  scheduleFlush(300);
+  await log(req, 'VIKUNDI_LOAN_REQUESTED', l.id, { loanNo: l.loanNo, amount: l.principal, months: l.months });
+  res.status(201).json({ loan: loanView(l) });
+}));
+
+/** Viongozi (isipokuwa mkopaji) wanaidhinisha au kukataa mkopo kwa PIN */
+vikundiRouter.post('/loans/:id/decide', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ decision: z.enum(['APPROVE', 'REJECT']), pin: vkPin, note: z.string().trim().max(200).optional() }).parse(req.body);
+  const l = await db.query.vikundiLoans.findFirst({ where: eq(schema.vikundiLoans.id, id) });
+  if (!l) throw notFound('Mkopo');
+  const { m } = await myMembership(req, l.groupId);
+  await checkPin(req, b.pin);
+  const u = await decideLoan(m, req.vkPerson!.name, id, b.decision, b.note);
+  scheduleFlush(300);
+  await log(req, `VIKUNDI_LOAN_${b.decision}`, id, { loanNo: l.loanNo, status: u.status });
+  res.json({ loan: loanView(u) });
+}));
+
+/** Mkopaji anaghairi ombi lake kabla halijaamuliwa */
+vikundiRouter.post('/loans/:id/cancel', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const l = await db.query.vikundiLoans.findFirst({ where: eq(schema.vikundiLoans.id, id) });
+  if (!l) throw notFound('Mkopo');
+  const { m } = await myMembership(req, l.groupId);
+  if (l.memberId !== m.id) throw forbidden('Si mkopo wako');
+  const [u] = await db.update(schema.vikundiLoans).set({ status: 'CANCELLED' }).where(and(eq(schema.vikundiLoans.id, id), eq(schema.vikundiLoans.status, 'PENDING_APPROVAL'))).returning();
+  if (!u) throw conflict('Mkopo huu hauwezi kughairiwa tena');
+  await log(req, 'VIKUNDI_LOAN_CANCELLED', id, { loanNo: l.loanNo });
+  res.json({ loan: loanView(u) });
+}));
+
+/** Mwenyekiti: hesabu ya mgao kabla ya kuanzisha */
+vikundiRouter.get('/groups/:id/shareout/preview', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const { m, g } = await myMembership(req, id);
+  if (!isVicoba(g)) throw badRequest('Mgao ni wa vikundi vya VICOBA tu');
+  if (!isLeader(m.role) || m.status !== 'ACTIVE') throw forbidden('Viongozi tu');
+  res.json(await computeShareout(db, g));
+}));
+
+/** Mwenyekiti anaanzisha mgao (idhini ya kwanza); Katibu na Mweka hazina wanaidhinisha */
+vikundiRouter.post('/groups/:id/shareouts', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ pin: vkPin }).parse(req.body);
+  const { m, g } = await myMembership(req, id);
+  await checkPin(req, b.pin);
+  const r = await requestShareout(m, req.vkPerson!.name, g);
+  scheduleFlush(300);
+  await log(req, 'VIKUNDI_SHAREOUT_REQUESTED', r.shareout.id, { cycleNo: g.cycleNo, distributed: r.preview.distributed, shares: r.preview.totalShares });
+  res.status(201).json(r);
+}));
+
+vikundiRouter.post('/shareouts/:id/decide', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ decision: z.enum(['APPROVE', 'REJECT']), pin: vkPin }).parse(req.body);
+  const s = await db.query.vikundiShareouts.findFirst({ where: eq(schema.vikundiShareouts.id, id) });
+  if (!s) throw notFound('Mgao');
+  const { m } = await myMembership(req, s.groupId);
+  await checkPin(req, b.pin);
+  const u = await decideShareout(m, req.vkPerson!.name, id, b.decision);
+  scheduleFlush(300);
+  await log(req, `VIKUNDI_SHAREOUT_${b.decision}`, id, { cycleNo: s.cycleNo, status: u.status });
+  res.json({ shareout: u });
 }));
 
 /** Kulipa: ada ya usajili au mchango (ombi la PIN kwenye simu) */
 vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
-  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION', 'FINE']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional(),
-    forMemberId: z.string().uuid().optional(), fineId: z.string().uuid().optional() }).parse(req.body);
+  const b = z.object({ kind: z.enum(['JOIN_FEE', 'CONTRIBUTION', 'FINE', 'SHARES', 'SOCIAL', 'LOAN_REPAY']), amount: z.coerce.number().optional(), phone: phoneSchema.optional(), note: z.string().trim().max(200).optional(),
+    forMemberId: z.string().uuid().optional(), fineId: z.string().uuid().optional(), shares: z.coerce.number().int().optional(), loanId: z.string().uuid().optional() }).parse(req.body);
   const { m } = await myMembership(req, id);
   // Mwenyekiti anaweza kumlipia mwanachama ada ya usajili au mchango (kwa simu yake); malipo yanahesabiwa kwa mwanachama huyo
   let target = m.id;
@@ -184,7 +270,7 @@ vikundiRouter.post('/groups/:id/pay', pinChanged, ah(async (req, res) => {
     target = t.id;
   }
   const p = await requestVikundiPayment({ memberId: target, kind: b.kind, amount: b.amount != null ? String(b.amount) : undefined, phone: b.phone ?? req.vkPerson!.phone, byMemberId: m.id, note: b.note,
-    payerName: target !== m.id ? req.vkPerson!.name : undefined, fineId: b.fineId })
+    payerName: target !== m.id ? req.vkPerson!.name : undefined, fineId: b.fineId, shares: b.shares, loanId: b.loanId })
     .catch((e) => { throw payFail(e); });
   res.status(201).json({ payment: { id: p.id, status: p.status, amount: p.amount, phone: local(p.phone), provider: p.provider, error: p.status === 'FAILED' ? (p.statusDetail ?? 'Ombi limekataliwa na mtoa huduma') : null } });
 }));
@@ -335,14 +421,22 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
     return (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth()) + 1;
   };
   const fineRows = (await db.execute<{ memberId: string; t: string }>(sql`select member_id as "memberId", sum(amount)::text as t from vikundi_fines where group_id = ${id} and status = 'UNPAID' group by 1`)).rows;
+  // VICOBA: hisa za mzunguko huu na madeni ya mikopo iliyotolewa
+  const vic = isVicoba(g);
+  const shareRows = vic ? (await db.execute<{ memberId: string; shares: number; value: string }>(sql`select member_id as "memberId", coalesce(sum(shares), 0)::int as shares, coalesce(sum(amount), 0)::text as value
+    from vikundi_payments where group_id = ${id} and kind = 'SHARES' and status = 'SUCCEEDED' and cycle_no = ${g.cycleNo} group by 1`)).rows : [];
+  const loanRows = vic ? (await db.execute<{ memberId: string; t: string }>(sql`select member_id as "memberId", sum(total_due - paid)::text as t from vikundi_loans where group_id = ${id} and status = 'DISBURSED' group by 1`)).rows : [];
   const members = rows.map((r) => {
     const feeOwed = r.status === 'PENDING_FEE' ? D(g.joinFee) : D(0);
     const fineOwed = D(fineRows.find((f) => f.memberId === r.id)?.t ?? 0);
+    const loanOwed = D(loanRows.find((f) => f.memberId === r.id)?.t ?? 0);
+    const sh = shareRows.find((f) => f.memberId === r.id);
     const n = per && r.status === 'ACTIVE' && r.joinedAt ? Math.max(0, periods(new Date(r.joinedAt))) : 0;
     const expected = per ? per.mul(n) : D(0);
     const diff = expected.minus(r.total);
     const contribOwed = diff.gt(0) ? diff : D(0);
-    return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), fineOwed: fmt2(fineOwed), owed: fmt2(feeOwed.plus(contribOwed).plus(fineOwed)) };
+    return { ...r, phone: local(r.phone), periods: n, expected: fmt2(expected), contribOwed: fmt2(contribOwed), feeOwed: fmt2(feeOwed), fineOwed: fmt2(fineOwed), loanOwed: fmt2(loanOwed), shares: sh?.shares ?? 0, sharesValue: fmt2(sh?.value ?? 0),
+      owed: fmt2(feeOwed.plus(contribOwed).plus(fineOwed).plus(loanOwed)) };
   });
   const live = members.filter((x) => x.status !== 'LEFT');
   // michango ya kila mwezi (saa za Afrika Mashariki): miezi 6 iliyopita + mwezi uliochaguliwa
@@ -350,25 +444,26 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
   const month = qMonth ?? nowMonth;
   const monthly = (await db.execute<{ memberId: string; month: string; amount: string; count: number }>(sql`
     select member_id as "memberId", to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') as month, sum(amount)::text as amount, count(*)::int as count
-    from vikundi_payments where group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'
+    from vikundi_payments where group_id = ${id} and kind in ('CONTRIBUTION', 'SHARES') and status = 'SUCCEEDED'
       and paid_at >= (date_trunc('month', now() at time zone 'Africa/Dar_es_Salaam') - interval '5 months') at time zone 'Africa/Dar_es_Salaam'
-       or (group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED' and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month})
+       or (group_id = ${id} and kind in ('CONTRIBUTION', 'SHARES') and status = 'SUCCEEDED' and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month})
     group by 1, 2`)).rows;
   const payments = (await db.execute<{ memberId: string; amount: string; paidAt: string; receiptNo: string | null; phone: string; payerName: string | null; byOther: boolean }>(sql`
     select member_id as "memberId", amount::text, paid_at as "paidAt", receipt_no as "receiptNo", phone, payer_name as "payerName",
       (created_by_member_id is not null and created_by_member_id <> member_id) as "byOther"
-    from vikundi_payments where group_id = ${id} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'
+    from vikundi_payments where group_id = ${id} and kind in ('CONTRIBUTION', 'SHARES') and status = 'SUCCEEDED'
       and to_char(paid_at at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') = ${month} order by paid_at`)).rows;
   const months: string[] = [];
   for (let i = 5; i >= 0; i--) { const d = eat(now); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() - i); months.push(d.toISOString().slice(0, 7)); }
-  const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed' | 'fineOwed') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
+  const sum = (k: 'total' | 'owed' | 'feeOwed' | 'contribOwed' | 'fineOwed' | 'loanOwed' | 'sharesValue') => fmt2(live.reduce((t, x) => t.plus(x[k]), D(0)));
   res.json({
-    group: { id: g.id, code: g.code, name: g.name, type: g.type, region: g.region, district: g.district, joinFee: g.joinFee, contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency },
+    group: { id: g.id, code: g.code, name: g.name, type: g.type, region: g.region, district: g.district, joinFee: g.joinFee, contributionAmount: g.contributionAmount, contributionFrequency: g.contributionFrequency,
+      sharePrice: g.sharePrice, cycleNo: g.cycleNo },
     generatedAt: now, by: { name: req.vkPerson!.name, memberNo: m.memberNo },
     balance: await groupBalance(db, g.id),
     summary: {
       registered: live.length, feePaid: live.filter((x) => x.status === 'ACTIVE').length, feeUnpaid: live.filter((x) => x.status === 'PENDING_FEE').length,
-      owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), fineOwed: sum('fineOwed'), left: members.length - live.length,
+      owing: live.filter((x) => D(x.owed).gt(0)).length, contributions: sum('total'), owed: sum('owed'), feeOwed: sum('feeOwed'), contribOwed: sum('contribOwed'), fineOwed: sum('fineOwed'), loanOwed: sum('loanOwed'), sharesValue: sum('sharesValue'), left: members.length - live.length,
     },
     members,
     monthlyReport: {

@@ -337,6 +337,13 @@
       "when": 1796388697481,
       "tag": "0047_vikundi_fines",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796813270095,
+      "tag": "0048_vicoba",
+      "breakpoints": true
     }
   ]
 }

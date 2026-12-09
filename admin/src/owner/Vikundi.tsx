@@ -17,10 +17,10 @@ import { PhoneNameFields } from '../components/PhoneName';
 const LEADERS = ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'] as const;
 
 type Row = Record<string, any>;
-const TYPES: Record<string, string> = {
-  FAMILIA: 'Kikundi cha familia', MSIBA: 'Kusaidiana wakati wa msiba', UGONJWA: 'Kusaidiana wakati wa ugonjwa',
-  MAENDELEO: 'Maendeleo ya familia', MARAFIKI: 'Marafiki wanaochangishana', DHARURA: 'Dharura na majanga',
-};
+const TYPES: Record<string, string> = { FRIENDS_FAMILY: 'Friends & Family', VICOBA: 'VICOBA Twiga' };
+const KIND: Record<string, string> = { JOIN_FEE: 'Ada ya usajili', CONTRIBUTION: 'Mchango', FINE: 'Faini', SHARES: 'Hisa', SOCIAL: 'Mfuko wa jamii', LOAN_REPAY: 'Rejesho la mkopo' };
+const LOAN_ST: Record<string, [string, string]> = { PENDING_APPROVAL: ['PENDING', 'Inasubiri idhini'], APPROVED: ['PENDING', 'Imeidhinishwa — tuma'], DISBURSED: ['ACTIVE', 'Imetolewa'],
+  REPAID: ['ACTIVE', 'Imelipwa yote'], REJECTED: ['REJECTED', 'Imekataliwa'], CANCELLED: ['REJECTED', 'Imeghairiwa'] };
 const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mwanachama' };
 const MST: Record<string, [string, string]> = { ACTIVE: ['ACTIVE', 'Hai'], PENDING_FEE: ['PENDING', 'Hajalipa ada'], LEFT: ['DRAFT', 'Ametoka'] };
 const XST: Record<string, [string, string]> = {
@@ -81,14 +81,20 @@ export function OwnerVikundi() {
 }
 
 function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: () => void; onDone: (m: string) => void }) {
-  const [f, setF] = useState({ name: '', type: 'FAMILIA', district: '', region: '', description: '', contributionAmount: '', contributionFrequency: 'MONTHLY' });
+  const [f, setF] = useState({ name: '', type: 'FRIENDS_FAMILY', district: '', region: '', description: '', contributionAmount: '', contributionFrequency: 'MONTHLY',
+    sharePrice: '', maxSharesWeek: '5', socialFundAmount: '', loanInterestPct: '', loanMultiplier: '3', loanMaxMonths: '3' });
+  const vic = f.type === 'VICOBA';
+  const num = (v: string) => (v.trim() === '' ? undefined : Number(v));
   const [L, setL] = useState({ MWENYEKITI: { name: '', phone: '' }, KATIBU: { name: '', phone: '' }, MWEKA_HAZINA: { name: '', phone: '' } });
   const [pins, setPins] = useState<{ role: string; phone: string; pin: string }[] | null>(null);
   const act = useAction();
   const setLeader = (r: keyof typeof L, k: 'name' | 'phone') => (v: string) => setL((s) => ({ ...s, [r]: { ...s[r], [k]: v } }));
   const save = async () => {
     const r = await act.run(() => api<{ group: Row; delivery: { role: string; phone: string; status: string; pin: string | null }[] }>('/owner/vikundi', { method: 'POST', body: {
-      ...f, contributionAmount: f.contributionAmount ? Number(f.contributionAmount) : undefined, leaders: L } }));
+      name: f.name, type: f.type, district: f.district, region: f.region, description: f.description, leaders: L,
+      ...(vic ? { sharePrice: num(f.sharePrice), maxSharesWeek: num(f.maxSharesWeek), socialFundAmount: num(f.socialFundAmount), loanInterestPct: num(f.loanInterestPct),
+        loanMultiplier: num(f.loanMultiplier), loanMaxMonths: num(f.loanMaxMonths) }
+        : { contributionAmount: f.contributionAmount ? Number(f.contributionAmount) : undefined, contributionFrequency: f.contributionFrequency }) } }));
     if (!r) return;
     const failed = r.delivery.filter((x) => x.pin);
     if (failed.length) setPins(failed.map((x) => ({ role: x.role, phone: x.phone, pin: x.pin! })));
@@ -102,15 +108,29 @@ function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: (
   );
   return (
     <Modal open size="lg" title="Fungua kikundi kipya" onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} onClick={save} disabled={!f.name.trim() || LEADERS.some((r) => !L[r].phone.trim() || !L[r].name.trim())}>Fungua kikundi</Button></>}>
+      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} onClick={save} disabled={!f.name.trim() || LEADERS.some((r) => !L[r].phone.trim() || !L[r].name.trim()) || (vic && (!f.sharePrice || f.loanInterestPct === ''))}>Fungua kikundi</Button></>}>
       <Alert>{act.error}</Alert>
       <div className="form-grid">
         <TextField label="Jina la kikundi *" value={f.name} onChange={(v) => setF({ ...f, name: v })} placeholder="mf. Familia ya Mzee Juma" />
         <SelectField label="Aina ya kikundi *" value={f.type} onChange={(v) => setF({ ...f, type: v })} options={Object.entries(TYPES).map(([value, label]) => ({ value, label }))} />
         <LocationFields levels={2} value={{ region: f.region, district: f.district }} onChange={(v) => setF((s) => ({ ...s, region: v.region, district: v.district }))} />
-        <TextField label="Mchango wa kawaida (TSh, si lazima)" type="number" min={0} value={f.contributionAmount} onChange={(v) => setF({ ...f, contributionAmount: v })} />
-        <SelectField label="Mara ngapi" value={f.contributionFrequency} onChange={(v) => setF({ ...f, contributionFrequency: v })} options={[{ value: 'MONTHLY', label: 'Kila mwezi' }, { value: 'WEEKLY', label: 'Kila wiki' }, { value: 'ANY', label: 'Wakati wowote' }]} />
+        {!vic && <>
+          <TextField label="Mchango wa kawaida (TSh, si lazima)" type="number" min={0} value={f.contributionAmount} onChange={(v) => setF({ ...f, contributionAmount: v })} />
+          <SelectField label="Mara ngapi" value={f.contributionFrequency} onChange={(v) => setF({ ...f, contributionFrequency: v })} options={[{ value: 'MONTHLY', label: 'Kila mwezi' }, { value: 'WEEKLY', label: 'Kila wiki' }, { value: 'ANY', label: 'Wakati wowote' }]} />
+        </>}
       </div>
+      {vic && <>
+        <div className="form-section">VICOBA Twiga: hisa, mfuko wa jamii na mikopo</div>
+        <div className="form-grid">
+          <TextField label="Bei ya hisa moja (TSh) *" type="number" min={100} value={f.sharePrice} onChange={(v) => setF({ ...f, sharePrice: v })} placeholder="mf. 2000" />
+          <TextField label="Hisa za juu kwa wiki" type="number" min={1} max={20} value={f.maxSharesWeek} onChange={(v) => setF({ ...f, maxSharesWeek: v })} />
+          <TextField label="Mfuko wa jamii kwa wiki (TSh, si lazima)" type="number" min={0} value={f.socialFundAmount} onChange={(v) => setF({ ...f, socialFundAmount: v })} placeholder="mf. 1000" />
+          <TextField label="Riba ya mkopo kwa mwezi (%) *" type="number" min={0} max={50} value={f.loanInterestPct} onChange={(v) => setF({ ...f, loanInterestPct: v })} placeholder="mf. 10" />
+          <TextField label="Mkopo hadi mara ngapi ya hisa" type="number" min={1} max={5} value={f.loanMultiplier} onChange={(v) => setF({ ...f, loanMultiplier: v })} />
+          <TextField label="Muda wa juu wa mkopo (miezi)" type="number" min={1} max={12} value={f.loanMaxMonths} onChange={(v) => setF({ ...f, loanMaxMonths: v })} />
+        </div>
+        <p className="muted" style={{ fontSize: 13 }}>Mfano: hisa {f.sharePrice ? money(f.sharePrice) : 'TSh 2,000'}, hisa 1 hadi {f.maxSharesWeek || 5} kwa wiki. Mwanachama mwenye akiba ya hisa TSh 10,000 anaweza kukopa hadi {money(10000 * (Number(f.loanMultiplier) || 3))}. Mgao wa mwisho wa mzunguko unagawanywa kwa uwiano wa hisa.</p>
+      </>}
       <div className="form-section">Viongozi watatu (weka namba ya simu — jina linajitokeza lenyewe)</div>
       {LEADERS.map((r) => (
         <div className="form-grid" key={r}>
@@ -139,8 +159,9 @@ function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => vo
 
 function Payouts({ onChange }: { onChange: () => void }) {
   const { has } = useAuth();
-  const d = useFetch<{ queue: Row[]; recent: Row[] }>('/owner/vikundi/payouts');
+  const d = useFetch<{ queue: Row[]; recent: Row[]; loans: Row[]; shareouts: Row[] }>('/owner/vikundi/payouts');
   const [pay, setPay] = useState<Row | null>(null);
+  const [send, setSend] = useState<{ title: string; to: string; amount: string; path: string; note: string } | null>(null);
   if (!d.data) return <Loading />;
   return (
     <>
@@ -161,6 +182,37 @@ function Payouts({ onChange }: { onChange: () => void }) {
           </table></div>
         )}
       </Section>
+      <Section pad={false} title="VICOBA: mikopo iliyoidhinishwa — inasubiri kutumwa">
+        {d.data.loans.length === 0 ? <Empty>Hakuna mkopo unaosubiri kutumwa.</Empty> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>Mkopo</th><th>Kikundi</th><th>Mkopaji</th><th className="num">Kiasi</th><th className="num">Atarejesha</th><th /></tr></thead>
+            <tbody>{d.data.loans.map((x) => (
+              <tr key={x.id}>
+                <td><strong>{x.loanNo}</strong><div className="muted" style={{ fontSize: 12 }}>miezi {x.months} · {dateTime(x.approvedAt)}</div></td>
+                <td>{x.groupName}<div className="muted" style={{ fontSize: 12 }}>{x.groupCode}</div></td>
+                <td>{x.name} ({x.memberNo})<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{x.payoutPhone}</strong></div></td>
+                <td className="num"><strong>{money(x.principal)}</strong></td><td className="num">{money(x.totalDue)}</td>
+                <td style={{ textAlign: 'right' }}>{has('vikundi.payout') && <Button size="sm" onClick={() => setSend({ title: `Tuma mkopo · ${x.loanNo}`, to: `${x.name} (${x.payoutPhone})`, amount: x.principal, path: `/owner/vikundi/loans/${x.id}/disbursed`, note: 'Mkopaji atapata SMS yenye kiasi cha kurejesha na tarehe ya mwisho.' })}>Nimetuma mkopo</Button>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Section>
+      <Section pad={false} title="VICOBA: mgao wa mzunguko — kila mwanachama">
+        {d.data.shareouts.length === 0 ? <Empty>Hakuna mgao unaosubiri kulipwa.</Empty> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>Kikundi</th><th>Mwanachama</th><th className="num">Hisa</th><th className="num">Mgao</th><th /></tr></thead>
+            <tbody>{d.data.shareouts.map((x) => (
+              <tr key={x.shareoutId + x.memberId}>
+                <td>{x.groupName}<div className="muted" style={{ fontSize: 12 }}>{x.groupCode} · mzunguko {x.cycleNo}</div></td>
+                <td>{x.name} ({x.memberNo})<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{x.phone}</strong></div></td>
+                <td className="num">{x.shares}</td><td className="num"><strong>{money(x.payout)}</strong></td>
+                <td style={{ textAlign: 'right' }}>{has('vikundi.payout') && <Button size="sm" onClick={() => setSend({ title: `Lipa mgao · ${x.groupCode}`, to: `${x.name} (${x.phone})`, amount: x.payout, path: `/owner/vikundi/shareouts/${x.shareoutId}/lines/${x.memberId}/paid`, note: 'Mwanachama atapata SMS ya kuthibitisha mgao wake.' })}>Nimelipa</Button>}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Section>
       <Section pad={false} title="Yaliyolipwa karibuni">
         {d.data.recent.length === 0 ? <Empty>Bado hakuna.</Empty> : (
           <div className="table-wrap"><table className="table">
@@ -173,7 +225,25 @@ function Payouts({ onChange }: { onChange: () => void }) {
         )}
       </Section>
       {pay && <PaidModal x={pay} onClose={() => setPay(null)} onDone={() => { setPay(null); d.reload(); onChange(); }} />}
+      {send && <SendModal x={send} onClose={() => setSend(null)} onDone={() => { setSend(null); d.reload(); onChange(); }} />}
     </>
+  );
+}
+
+/** VICOBA: CoopLink imetuma mkopo / mgao — kumbukumbu halisi ya muamala na nenosiri */
+function SendModal({ x, onClose, onDone }: { x: { title: string; to: string; amount: string; path: string; note: string }; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ method: 'MOBILE_MONEY', reference: '', confirmPassword: '' });
+  const act = useAction();
+  return (
+    <Modal open title={x.title} onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={f.reference.trim().length < 4 || !f.confirmPassword}
+        onClick={async () => { if (await act.run(() => api(x.path, { method: 'POST', body: f }))) onDone(); }}>Thibitisha</Button></>}>
+      <Alert kind="warn">Bonyeza hapa TU baada ya kutuma {money(x.amount)} kwa {x.to}. {x.note}</Alert>
+      <Alert>{act.error}</Alert>
+      <SelectField label="Njia" value={f.method} onChange={(v) => setF({ ...f, method: v })} options={[{ value: 'MOBILE_MONEY', label: 'Simu (M-Pesa, Airtel Money, Mixx, HaloPesa)' }, { value: 'BANK', label: 'Benki' }, { value: 'CASH', label: 'Taslimu' }]} />
+      <TextField label="Kumbukumbu ya muamala *" value={f.reference} onChange={(v) => setF({ ...f, reference: v })} placeholder="mf. namba ya muamala wa M-Pesa" />
+      <TextField label="Nenosiri lako" type="password" value={f.confirmPassword} onChange={(v) => setF({ ...f, confirmPassword: v })} autoComplete="current-password" />
+    </Modal>
   );
 }
 
@@ -197,13 +267,13 @@ function PaidModal({ x, onClose, onDone }: { x: Row; onClose: () => void; onDone
 export function OwnerVikundiDetail() {
   const { id } = useParams();
   const { has } = useAuth();
-  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[]; smsHealth: Row }>(`/owner/vikundi/${id}`);
+  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[]; smsHealth: Row; vicoba: Row | null }>(`/owner/vikundi/${id}`);
   const [add, setAdd] = useState(false);
   const [status, setStatus] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
   const [pinFor, setPinFor] = useState<Row | null>(null);
   if (!d.data) return <Loading />;
-  const { group: g, members, balance: b, payments, expenses } = d.data;
+  const { group: g, members, balance: b, payments, expenses, vicoba: v } = d.data;
   return (
     <div className="stack">
       <PageHead title={g.name} sub={<>{g.code} · {TYPES[g.type] ?? g.type} · ada ya usajili {money(g.joinFee)} · imefunguliwa {date(g.createdAt)}</>}>
@@ -215,25 +285,58 @@ export function OwnerVikundiDetail() {
       <SmsHealth h={d.data.smsHealth} group onFixed={(m) => { setOk(m ?? 'SMS za vikundi zimewashwa'); d.reload(); }} />
       {pinFor && <ResendPin m={pinFor} onClose={() => setPinFor(null)} onDone={(msg) => { setPinFor(null); setOk(msg); d.reload(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa: {g.statusReason}. Michango na maombi mapya hayapokelewi.</Alert>}
-      <div className="grid grid-4">
+      {v ? <>
+        <div className="grid grid-4">
+          <Stat label="Mfuko wa mikopo" value={money(v.funds.loanFund)} tone="green" hint={`Inapatikana kwa mikopo ${money(v.funds.loanAvailable)}`} />
+          <Stat label={`Hisa (mzunguko ${v.settings.cycleNo})`} value={String(v.funds.cycleShares)} hint={`${money(v.funds.cycleValue)} · wanahisa ${v.funds.shareholders} · ${money(v.settings.sharePrice)}/hisa`} />
+          <Stat label="Mikopo iliyo nje" value={money(v.funds.loansOut)} hint={`Marejesho yote ${money(v.funds.repaid)}`} />
+          <Stat label="Mfuko wa jamii" value={money(v.funds.socialFund)} hint={`Msaada uliotolewa ${money(v.funds.expensesPaid)}`} />
+        </div>
+        <p className="muted" style={{ fontSize: 13, margin: 0 }}>Kanuni: hisa 1–{v.settings.maxSharesWeek} kwa wiki · mfuko wa jamii {v.settings.socialFundAmount ? money(v.settings.socialFundAmount) : 'kiasi chochote'} · mkopo hadi mara {v.settings.loanMultiplier} ya hisa, riba {Number(v.settings.loanInterestPct)}% kwa mwezi, miezi {v.settings.loanMaxMonths} · mzunguko {v.settings.cycleNo} ulianza {date(v.settings.cycleStartedAt)}</p>
+      </> : <div className="grid grid-4">
         <Stat label="Salio la kikundi" value={money(b.balance)} tone="green" />
         <Stat label="Linalopatikana kwa maombi" value={money(b.available)} hint={Number(b.reserved) > 0 ? `${money(b.reserved)} zimeidhinishwa, hazijatumwa` : undefined} />
         <Stat label="Michango yote" value={money(b.collected)} hint={`Wachangiaji ${b.contributors}`} />
         <Stat label="Msaada uliotolewa" value={money(b.paid)} />
-      </div>
+      </div>}
       <Section pad={false} title={`Wanachama (${members.length})`}>
         <div className="table-wrap"><table className="table">
-          <thead><tr><th>Namba</th><th>Jina</th><th>Cheo</th><th>Simu</th><th className="num">Michango</th><th>Hali</th><th>SMS ya kuingia</th>{has('vikundi.manage') && <th />}</tr></thead>
+          <thead><tr><th>Namba</th><th>Jina</th><th>Cheo</th><th>Simu</th><th className="num">{v ? `Hisa (mzunguko ${v.settings.cycleNo})` : 'Michango'}</th><th>Hali</th><th>SMS ya kuingia</th>{has('vikundi.manage') && <th />}</tr></thead>
           <tbody>{members.map((m) => (
             <tr key={m.id}><td>{m.memberNo}</td><td>{m.name}</td><td>{ROLES[m.role]}</td><td>{local(m.phone)}</td>
-              <td className="num">{money(m.total)}<div className="muted" style={{ fontSize: 12 }}>mara {m.count}</div></td>
+              {v ? (() => { const sh = (v.memberShares as Row[]).find((x) => x.memberId === m.id); return <td className="num">{sh?.shares ?? 0}<div className="muted" style={{ fontSize: 12 }}>{money(sh?.value ?? 0)}</div></td>; })()
+                : <td className="num">{money(m.total)}<div className="muted" style={{ fontSize: 12 }}>mara {m.count}</div></td>}
               <td><Badge status={MST[m.status]?.[0] ?? m.status} label={MST[m.status]?.[1]} /></td>
               <td style={{ fontSize: 12, maxWidth: 260 }}><AccessSms s={m.accessSms} /></td>
               {has('vikundi.manage') && <td>{m.status !== 'LEFT' && <Button size="sm" variant="secondary" onClick={() => setPinFor(m)}>PIN mpya</Button>}</td>}</tr>
           ))}</tbody>
         </table></div>
       </Section>
-      <Section pad={false} title="Matumizi / msaada">
+      {v && <Section pad={false} title={`Mikopo (${v.loans.length})`}>
+        {v.loans.length === 0 ? <Empty>Bado hakuna mkopo.</Empty> : (
+          <div className="table-wrap"><table className="table">
+            <thead><tr><th>Mkopo</th><th>Mkopaji</th><th className="num">Kiasi</th><th className="num">Riba</th><th className="num">Imelipwa</th><th className="num">Deni</th><th>Hali</th></tr></thead>
+            <tbody>{(v.loans as Row[]).map((l) => (
+              <tr key={l.id}><td>{l.loanNo}<div className="muted" style={{ fontSize: 12 }}>{date(l.createdAt)} · miezi {l.months}{l.dueDate ? ` · mwisho ${date(l.dueDate)}` : ''}</div></td>
+                <td>{l.name}<div className="muted" style={{ fontSize: 12 }}>{l.memberNo}</div></td>
+                <td className="num">{money(l.principal)}</td><td className="num">{money(l.interest)}</td><td className="num">{money(l.paid)}</td>
+                <td className="num"><strong>{['DISBURSED'].includes(l.status) ? money(l.outstanding) : '—'}</strong></td>
+                <td><Badge status={LOAN_ST[l.status]?.[0] ?? l.status} label={LOAN_ST[l.status]?.[1]} />{l.disbursedRef && <div className="muted" style={{ fontSize: 12 }}>kumb. {l.disbursedRef}</div>}</td></tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </Section>}
+      {v && (v.shareouts as Row[]).length > 0 && <Section pad={false} title="Mgao wa mizunguko">
+        <div className="table-wrap"><table className="table">
+          <thead><tr><th>Mzunguko</th><th className="num">Hisa</th><th className="num">Akiba</th><th className="num">Faida</th><th className="num">Imegawanywa</th><th>Hali</th></tr></thead>
+          <tbody>{(v.shareouts as Row[]).map((s) => (
+            <tr key={s.id}><td>Mzunguko {s.cycleNo}<div className="muted" style={{ fontSize: 12 }}>{date(s.createdAt)}</div></td><td className="num">{s.totalShares ?? '—'}</td>
+              <td className="num">{s.savings ? money(s.savings) : '—'}</td><td className="num">{s.profit ? money(s.profit) : '—'}</td><td className="num">{s.fund ? money(s.fund) : '—'}</td>
+              <td>{({ PENDING_APPROVAL: 'Inasubiri idhini', APPROVED: 'Inalipwa na CoopLink', PAID: 'Imelipwa yote', REJECTED: 'Imekataliwa', CANCELLED: 'Imeghairiwa' } as Record<string, string>)[s.status] ?? s.status}</td></tr>
+          ))}</tbody>
+        </table></div>
+      </Section>}
+      <Section pad={false} title={v ? 'Msaada (kutoka mfuko wa jamii)' : 'Matumizi / msaada'}>
         {expenses.length === 0 ? <Empty>Bado hakuna ombi la matumizi.</Empty> : (
           <div className="table-wrap"><table className="table">
             <thead><tr><th>Ombi</th><th>Mnufaika</th><th>Sababu</th><th className="num">Kiasi</th><th>Hali</th></tr></thead>
@@ -251,7 +354,7 @@ export function OwnerVikundiDetail() {
             <thead><tr><th>Tarehe</th><th>Mwanachama</th><th>Aina</th><th className="num">Kiasi</th><th>Hali</th><th>Risiti</th><th>SMS ya risiti</th><th /></tr></thead>
             <tbody>{payments.map((p) => (
               <tr key={p.id}><td>{dateTime(p.paidAt ?? p.createdAt)}</td><td>{p.name}<div className="muted" style={{ fontSize: 12 }}>{p.memberNo} · {local(p.phone)}</div></td>
-                <td>{p.kind === 'JOIN_FEE' ? 'Ada ya usajili' : p.kind === 'FINE' ? 'Faini' : 'Mchango'}</td><td className="num">{money(p.amount)}</td>
+                <td>{KIND[p.kind] ?? p.kind}{p.shares ? ` (${p.shares})` : ''}</td><td className="num">{money(p.amount)}</td>
                 <td><Badge status={PST[p.status]?.[0] ?? p.status} label={PST[p.status]?.[1]} />{p.status === 'FAILED' && (p.statusDetail || p.lastError) && <div className="muted" style={{ fontSize: 11 }}>{(p.statusDetail || p.lastError)?.slice(0, 80)}</div>}</td>
                 <td>{p.receiptNo ?? '—'}</td>
                 <td style={{ fontSize: 12, maxWidth: 220 }}>{p.status === 'SUCCEEDED' ? (p.receiptSms ? <AccessSms s={p.receiptSms} /> : <span className="muted">Haikutumwa (aina ya SMS imezimwa?)</span>) : '—'}</td>

@@ -3114,3 +3114,12 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-late-row.done { opacity: .75; cursor: default; }
 .vk-late-row em { font-style: normal; font-size: 12px; color: #92400e; }
 .vk-fine-act { display: flex; gap: 12px; justify-content: flex-end; margin-top: 2px; }
+
+/* ---- v2.15: VICOBA Twiga ---- */
+.vk-shares { display: flex; gap: 8px; flex-wrap: wrap; }
+.vk-shares button { min-width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface, #fff); font-size: 18px; font-weight: 700; cursor: pointer; }
+.vk-shares button.on { background: var(--brand, #1f7a4d); border-color: var(--brand, #1f7a4d); color: #fff; }
+.vk-loan-sum { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 10px 12px; border-radius: 10px; background: rgba(31, 122, 77, .07); font-size: 14px; }
+.vk-loan small { display: block; }
+.vk-decide { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.vk-decide .input { max-width: 130px; }
