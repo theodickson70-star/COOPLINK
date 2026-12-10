@@ -163,6 +163,8 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   const g = d.group, b = d.balance, mine = d.me;
   const ffFlow = d.group.type !== 'VICOBA'; // Friends & Family: Katibu -> Mweka hazina -> Mwenyekiti -> CoopLink
   const pendingMine = d.expenses.filter((x: Row) => canDecideExpense(x, mine, ffFlow));
+  // maombi yaliyo kwenye mchakato: viongozi wanayaona juu kabisa ya ukurasa wa mwanzo (Idhinisha / Kataa papo hapo)
+  const openReqs = d.expenses.filter((x: Row) => x.status === 'PENDING_APPROVAL');
   const st = d.myStats as { month: string; total: string; count: number };
   const now = new Date();
   const freq = g.contributionAmount ? `Kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' ';
@@ -226,7 +228,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
           <p className="fp-help">Kanuni: hisa 1–{v.settings.maxSharesWeek} kwa wiki · mkopo hadi mara {v.settings.loanMultiplier} ya akiba yako, riba {Number(v.settings.loanInterestPct)}% kwa mwezi, hadi miezi {v.settings.loanMaxMonths}.</p>
           {loansToDecide.length > 0 && <Alert kind="warn">Maombi {loansToDecide.length} ya mkopo yanasubiri uamuzi wako — fungua "Mikopo".</Alert>}
           {soToDecide.length > 0 && <Alert kind="warn">Mgao wa mzunguko unasubiri idhini yako — bonyeza "Mgao".</Alert>}
-          {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Matumizi".</Alert>}
+          {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Msaada".</Alert>}
         </>
       ) : (
         <>
@@ -252,11 +254,14 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('fines')}>Faini</Button>}
           </div>
           <p className="fp-help">Kutoa pesa: Katibu anaanzisha ombi → Mweka hazina anakagua → wajumbe wote wanapata SMS → Mwenyekiti anapitisha → CoopLink inatuma.</p>
-          {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Matumizi".</Alert>}
+          {mine.leader && openReqs.length > 0 && <div className="card fp-card vk-reqs">
+            <strong>{pendingMine.length > 0 ? `Maombi ${pendingMine.length} ya kutoa pesa yanasubiri uamuzi wako` : 'Maombi ya kutoa pesa yanayoendelea'}</strong>
+            <Expenses rows={openReqs} mine={mine} ff={ffFlow} onChange={(m) => { setOk(m); load(); }} />
+          </div>}
         </>
       )}
       <div className="fp-tabs vk-tabs">
-        {([['home', 'Malipo yangu'], ['members', 'Wanachama'], ...(v ? [['loans', `Mikopo${loansToDecide.length ? ` (${loansToDecide.length})` : ''}`]] : []), ['expenses', `${v ? 'Msaada' : 'Matumizi'}${pendingMine.length ? ` (${pendingMine.length})` : ''}`]] as [typeof view, string][]).map(([k, l]) =>
+        {([['home', 'Malipo yangu'], ['members', 'Wanachama'], ...(v ? [['loans', `Mikopo${loansToDecide.length ? ` (${loansToDecide.length})` : ''}`]] : []), ['expenses', `${v ? 'Msaada' : 'Maombi ya kutoa pesa'}${pendingMine.length ? ` (${pendingMine.length})` : ''}`]] as [typeof view, string][]).map(([k, l]) =>
           <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>)}
       </div>
       {view === 'home' && <MyPayments rows={d.myPayments} />}
@@ -332,7 +337,7 @@ function Expenses({ rows, mine, ff, onChange }: { rows: Row[]; mine: Row; ff: bo
           {x.status === 'APPROVED' && <p className="vk-turn">Limepitishwa — CoopLink inatuma fedha</p>}
           {(x.decisions as Row[]).length > 0 && <p className="muted">{x.status === 'PENDING_APPROVAL' && !ff ? `Idhini ${(x.decisions as Row[]).filter((d) => d.decision === 'APPROVE').length}/3: ` : ''}{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name} (${ROLES[d.role] ?? d.role})`).join(' · ')}</p>}
           {canDecide && (open === x.id ? <Decide id={x.id} onDone={(m) => { setOpen(null); onChange(m); }} onCancel={() => setOpen(null)} />
-            : <Button size="sm" onClick={() => setOpen(x.id)}>Amua ombi hili</Button>)}
+            : <Button size="sm" onClick={() => setOpen(x.id)}>Idhinisha au kataa ombi hili</Button>)}
           {x.status === 'PENDING_APPROVAL' && x.requestedByMemberId === mine.memberId &&
             <Button size="sm" variant="ghost" onClick={async () => { await vapi(`/expenses/${x.id}/cancel`, { method: 'POST' }).catch(() => null); onChange('Ombi limeondolewa'); }}>Ondoa ombi</Button>}
         </div>
