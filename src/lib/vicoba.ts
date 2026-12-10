@@ -15,7 +15,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db, schema, type DbOrTx } from '../db';
 import { D, fmt2 } from './money';
 import { badRequest, conflict, forbidden, notFound } from './errors';
-import { leadersOf, local, smsVk, tsh, vkNext, vkText } from './vikundi';
+import { assertNoLivePayout, leadersOf, local, smsVk, tsh, vkNext, vkText } from './vikundi';
 
 const G = schema.vikundiGroups;
 const M = schema.vikundiMembers;
@@ -48,7 +48,7 @@ export function weekStart(d = new Date()) {
  */
 export async function vicobaFunds(tx: DbOrTx, g: Pick<Group, 'id' | 'cycleNo' | 'sharePrice'>) {
   const [r] = (await tx.execute<{ sharesAll: string; cycleShares: number; cycleValue: string; social: string; repaid: string; fines: string;
-    disbursed: string; committed: string; shareout: string; outstanding: string; expensesPaid: string; reserved: string; shareholders: number }>(sql`
+    disbursed: string; committed: string; shareout: string; outstanding: string; expensesPaid: string; reserved: string; shareholders: number; loanFees: string; socialFees: string }>(sql`
     select
       coalesce((select sum(amount) from vikundi_payments where group_id = ${g.id} and kind = 'SHARES' and status = 'SUCCEEDED'), 0)::text as "sharesAll",
       coalesce((select sum(shares) from vikundi_payments where group_id = ${g.id} and kind = 'SHARES' and status = 'SUCCEEDED' and cycle_no = ${g.cycleNo}), 0)::int as "cycleShares",
@@ -62,15 +62,18 @@ export async function vicobaFunds(tx: DbOrTx, g: Pick<Group, 'id' | 'cycleNo' | 
       coalesce((select sum(total_due - paid) from vikundi_loans where group_id = ${g.id} and status = 'DISBURSED'), 0)::text as outstanding,
       coalesce((select sum(fund) from vikundi_shareouts where group_id = ${g.id} and status in ('APPROVED', 'PAID')), 0)::text as shareout,
       coalesce((select sum(amount) from vikundi_expenses where group_id = ${g.id} and status = 'PAID'), 0)::text as "expensesPaid",
-      coalesce((select sum(amount) from vikundi_expenses where group_id = ${g.id} and status = 'APPROVED'), 0)::text as reserved`)).rows;
-  const loanFund = D(r.sharesAll).plus(r.repaid).plus(r.fines).minus(r.disbursed).minus(r.shareout);
-  const socialFund = D(r.social).minus(r.expensesPaid);
+      coalesce((select sum(amount) from vikundi_expenses where group_id = ${g.id} and status = 'APPROVED'), 0)::text as reserved,
+      coalesce((select sum(fee) from vikundi_payouts where group_id = ${g.id} and status = 'SUCCEEDED' and fee_from = 'GROUP' and purpose = 'LOAN'), 0)::text as "loanFees",
+      coalesce((select sum(fee) from vikundi_payouts where group_id = ${g.id} and status = 'SUCCEEDED' and fee_from = 'GROUP' and purpose <> 'LOAN'), 0)::text as "socialFees"`)).rows;
+  // makato ya kutuma: ya mikopo yanabebwa na mfuko wa mikopo; ya msaada na mgao yanabebwa na mfuko wa jamii
+  const loanFund = D(r.sharesAll).plus(r.repaid).plus(r.fines).minus(r.disbursed).minus(r.shareout).minus(r.loanFees);
+  const socialFund = D(r.social).minus(r.expensesPaid).minus(r.socialFees);
   return {
     cycleNo: g.cycleNo, sharePrice: g.sharePrice ? fmt2(g.sharePrice) : null,
     cycleShares: r.cycleShares, cycleValue: fmt2(r.cycleValue), shareholders: r.shareholders,
     loanFund: fmt2(loanFund), loanAvailable: fmt2(loanFund.minus(r.committed)), loansOut: fmt2(r.outstanding),
     socialFund: fmt2(socialFund), socialAvailable: fmt2(socialFund.minus(r.reserved)), social: fmt2(r.social),
-    repaid: fmt2(r.repaid), fines: fmt2(r.fines), expensesPaid: fmt2(r.expensesPaid), reserved: fmt2(r.reserved),
+    repaid: fmt2(r.repaid), fines: fmt2(r.fines), expensesPaid: fmt2(r.expensesPaid), reserved: fmt2(r.reserved), fees: fmt2(D(r.loanFees).plus(r.socialFees)),
   };
 }
 
@@ -211,12 +214,13 @@ export async function decideLoan(leader: Member, leaderName: string, loanId: str
 }
 
 /** CoopLink imetuma mkopo (kumbukumbu halisi ya muamala inahitajika) */
-export async function markLoanDisbursed(loanId: string, o: { method: string; reference: string; userId: string }) {
-  return db.transaction(async (tx) => {
+export async function markLoanDisbursed(loanId: string, o: { method: string; reference: string; userId: string | null; viaPayoutId?: string }, outer?: DbOrTx) {
+  const run = async (tx: DbOrTx) => {
     await tx.execute(sql`select 1 from vikundi_loans where id = ${loanId} for update`);
     const l = await tx.query.vikundiLoans.findFirst({ where: eq(LN.id, loanId) });
     if (!l) throw notFound('Mkopo');
     if (l.status !== 'APPROVED') throw conflict(l.status === 'DISBURSED' ? 'Mkopo huu umeshatumwa' : 'Mkopo huu haujaidhinishwa na viongozi');
+    if (!o.viaPayoutId) await assertNoLivePayout(tx, 'LOAN', l.id);
     const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, l.groupId) }))!;
     const now = new Date();
     const due = new Date(now); due.setUTCMonth(due.getUTCMonth() + l.months);
@@ -225,7 +229,8 @@ export async function markLoanDisbursed(loanId: string, o: { method: string; ref
     const d = `${due.getUTCDate()}/${due.getUTCMonth() + 1}/${due.getUTCFullYear()}`;
     await smsVk(tx, 'VIKUNDI_LOAN', b.phone, vkText(g.name, `${b.name.split(' ')[0]}, mkopo ${l.loanNo} ${tsh(l.principal)} umetumwa, kumb. ${o.reference}. Rejesha ${tsh(l.totalDue)} kufikia ${d}.`), l.id);
     return { loan: u, group: g };
-  });
+  };
+  return outer ? run(outer) : db.transaction(run);
 }
 
 // ------------------------------ MGAO WA MZUNGUKO ------------------------------
@@ -312,8 +317,8 @@ export async function decideShareout(leader: Member, leaderName: string, id: str
 }
 
 /** CoopLink imemlipa mwanachama mgao wake (kumbukumbu halisi ya muamala) */
-export async function markShareoutLinePaid(id: string, memberId: string, o: { reference: string; method: string }) {
-  return db.transaction(async (tx) => {
+export async function markShareoutLinePaid(id: string, memberId: string, o: { reference: string; method: string; viaPayoutId?: string }, outer?: DbOrTx) {
+  const run = async (tx: DbOrTx) => {
     await tx.execute(sql`select 1 from vikundi_shareouts where id = ${id} for update`);
     const s = await tx.query.vikundiShareouts.findFirst({ where: eq(SO.id, id) });
     if (!s) throw notFound('Mgao');
@@ -322,13 +327,15 @@ export async function markShareoutLinePaid(id: string, memberId: string, o: { re
     const line = lines.find((l) => l.memberId === memberId);
     if (!line) throw notFound('Mwanachama kwenye mgao');
     if (line.paidAt) throw conflict('Mgao wa mwanachama huyu umeshalipwa');
+    if (!o.viaPayoutId) await assertNoLivePayout(tx, 'SHAREOUT', s.id, memberId);
     line.paidAt = new Date().toISOString(); line.paidRef = o.reference; line.paidMethod = o.method;
     const done = lines.every((l) => l.paidAt || D(l.payout).lte(0));
     const [u] = await tx.update(SO).set({ lines, status: done ? 'PAID' : 'APPROVED', paidAt: done ? new Date() : null }).where(eq(SO.id, s.id)).returning();
     const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, s.groupId) }))!;
     await smsVk(tx, 'VIKUNDI_LOAN', '255' + line.phone.slice(1), vkText(g.name, `${line.name.split(' ')[0]}, mgao wako ${tsh(line.payout)} wa mzunguko ${s.cycleNo} umetumwa, kumb. ${o.reference}. Asante!`), s.id);
     return { shareout: u, line, group: g };
-  });
+  };
+  return outer ? run(outer) : db.transaction(run);
 }
 
 /** Hali ya VICOBA kwa portal / Owner */

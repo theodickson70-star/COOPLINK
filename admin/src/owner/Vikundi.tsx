@@ -55,7 +55,7 @@ export function OwnerVikundi() {
       </div>
       <Tabs value={tab} onChange={setTab} items={[['groups', 'Vikundi'], ['payouts', `Dawati la malipo${t.payoutQueue > 0 ? ` (${t.payoutQueue})` : ''}`]]} />
       {tab === 'groups' ? (
-        <Section pad={false} title="Vikundi" actions={has('vikundi.manage') && <Button size="sm" variant="secondary" onClick={() => setFee(true)}>Ada ya usajili: {money(d.data.joinFee)}</Button>}>
+        <Section pad={false} title="Vikundi" actions={has('vikundi.manage') && <Button size="sm" variant="secondary" onClick={() => setFee(true)}>Mipangilio · ada {money(d.data.joinFee)}</Button>}>
           {d.data.groups.length === 0 ? <Empty>Bado hakuna kikundi. Bonyeza "+ Fungua kikundi".</Empty> : (
             <div className="table-wrap"><table className="table">
               <thead><tr><th>Kikundi</th><th>Aina</th><th className="num">Wanachama</th><th className="num">Michango</th><th className="num">Msaada uliotolewa</th><th>Hali</th><th /></tr></thead>
@@ -75,7 +75,7 @@ export function OwnerVikundi() {
         </Section>
       ) : <Payouts onChange={() => d.reload()} />}
       {create && <CreateGroup joinFee={d.data.joinFee} onClose={() => setCreate(false)} onDone={(m) => { setCreate(false); setOk(m); d.reload(); }} />}
-      {fee && <FeeModal value={d.data.joinFee} onClose={() => setFee(false)} onDone={() => { setFee(false); setOk('Ada ya usajili imebadilishwa (inatumika kwa vikundi vipya)'); d.reload(); }} />}
+      {fee && <FeeModal value={d.data.joinFee} onClose={() => setFee(false)} onDone={() => { setFee(false); setOk('Mipangilio ya vikundi imehifadhiwa'); d.reload(); }} />}
     </div>
   );
 }
@@ -142,16 +142,38 @@ function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: (
   );
 }
 
+/** Mipangilio ya vikundi: ada ya usajili na utumaji wa pesa (Abliner au TeePay) */
 function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => void; onDone: () => void }) {
-  const [v, setV] = useState(String(value));
+  const cfg = useFetch<Row>('/owner/vikundi/settings');
+  const [f, setF] = useState<{ joinFee: string; autoPayout: boolean; autoPayoutMax: string; payoutFeeFrom: string; groupDailyMax: string; payoutProvider: string } | null>(null);
   const [pw, setPw] = useState('');
   const act = useAction();
+  const v = f ?? (cfg.data ? { joinFee: String(cfg.data.joinFee ?? value), autoPayout: !!cfg.data.autoPayout, autoPayoutMax: String(cfg.data.autoPayoutMax ?? 500000), payoutFeeFrom: cfg.data.payoutFeeFrom === 'COOPLINK' ? 'COOPLINK' : 'GROUP', groupDailyMax: String(cfg.data.groupDailyMax ?? 1000000), payoutProvider: cfg.data.payoutProvider === 'TEEPAY' ? 'TEEPAY' : 'ABLINER' } : null);
+  const chk = useFetch<{ configured: boolean; payouts: boolean; message: string; environment?: string; balance?: number }>(v ? `/owner/vikundi/payout-check?provider=${v.payoutProvider}` : null);
+  if (!v) return <Modal open title="Mipangilio ya vikundi" onClose={onClose}><Loading /></Modal>;
+  const set = (k: Partial<typeof v>) => setF({ ...v, ...k });
   return (
-    <Modal open title="Ada ya usajili ya mwanachama" onClose={onClose}
-      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!pw} onClick={async () => { if (await act.run(() => api('/owner/vikundi/settings', { method: 'PUT', body: { joinFee: Number(v), confirmPassword: pw } }))) onDone(); }}>Hifadhi</Button></>}>
+    <Modal open title="Mipangilio ya vikundi" onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!pw} onClick={async () => {
+        if (await act.run(() => api('/owner/vikundi/settings', { method: 'PUT', body: { joinFee: Number(v.joinFee), autoPayout: v.autoPayout, autoPayoutMax: Number(v.autoPayoutMax), payoutFeeFrom: v.payoutFeeFrom, groupDailyMax: Number(v.groupDailyMax), payoutProvider: v.payoutProvider, confirmPassword: pw } }))) onDone();
+      }}>Hifadhi</Button></>}>
       <Alert>{act.error}</Alert>
-      <TextField label="Kiasi (TSh) — mara moja kwa kila mwanachama" type="number" min={500} value={v} onChange={setV} />
+      <TextField label="Ada ya usajili (TSh) — mara moja kwa kila mwanachama" type="number" min={500} value={v.joinFee} onChange={(x) => set({ joinFee: x })} />
       <p className="muted" style={{ fontSize: 13 }}>Inatumika kwa vikundi vitakavyofunguliwa baadaye. Vikundi vilivyopo vinabaki na ada yao.</p>
+      <div className="form-section">Kutuma pesa za vikundi</div>
+      <SelectField label="Pesa zitoke kwenye akaunti ya" value={v.payoutProvider} onChange={(x) => set({ payoutProvider: x, autoPayout: false })}
+        options={[{ value: 'ABLINER', label: 'Abliner — michango ya vikundi inakusanywa hapa' }, { value: 'TEEPAY', label: 'TeePay' }]} />
+      {chk.loading || !chk.data ? <Loading /> : <Alert kind={chk.data.payouts ? 'ok' : 'warn'}>{chk.data.message}{chk.data.environment ? ` (${chk.data.environment})` : ''}
+        {typeof chk.data.balance === 'number' && <div style={{ marginTop: 4 }}>Salio la akaunti sasa: <strong>{money(chk.data.balance)}</strong> <span className="muted">(linaonekana kwa wafanyakazi wa CoopLink tu — vikundi havilioni)</span></div>}</Alert>}
+      <label className="check"><input type="checkbox" checked={v.autoPayout} onChange={(e) => set({ autoPayout: e.target.checked })} disabled={!chk.data?.payouts && !v.autoPayout} />
+        <span>Mfumo utume pesa wenyewe mara viongozi wakipitisha (msaada, mikopo, mgao)</span></label>
+      <TextField label="Kiasi cha juu kinachotumwa chenyewe (TSh)" type="number" min={1000} value={v.autoPayoutMax} onChange={(x) => set({ autoPayoutMax: x })} />
+      <TextField label="Jumla ya juu kwa kikundi kimoja kwa siku (TSh)" type="number" min={1000} value={v.groupDailyMax} onChange={(x) => set({ groupDailyMax: x })} />
+      <p className="muted" style={{ fontSize: 13 }}>Zaidi ya viwango hivi, ombi linasubiri mfanyakazi wa Fedha abonyeze "Tuma" kwenye Dawati la malipo.</p>
+      <SelectField label="Makato ya kutuma yanabebwa na" value={v.payoutFeeFrom} onChange={(x) => set({ payoutFeeFrom: x })}
+        options={[{ value: 'GROUP', label: 'Kikundi husika — yanatoka kwenye fedha za kikundi' }, { value: 'COOPLINK', label: 'CoopLink' }]} />
+      <p className="muted" style={{ fontSize: 13 }}>Kwa hali zote mbili mlengwa anapokea kiasi kamili kilichoidhinishwa. Fedha za kikundi zisipotosha kiasi + makato, pesa haitumwi.</p>
+      <p className="muted" style={{ fontSize: 13 }}>Kabla ya kutuma, mfumo unahakiki: utaratibu wa idhini umefuatwa, kiasi ni kile kilichoidhinishwa tu, fedha za kikundi zinatosha kiasi + makato, na salio la akaunti linatosha.{v.payoutProvider === 'ABLINER' ? ' Abliner inatuma shilingi kamili, kuanzia TSh 5,000 — chini ya hapo lipa kwa mkono.' : ''}</p>
       <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
     </Modal>
   );
@@ -159,12 +181,32 @@ function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => vo
 
 function Payouts({ onChange }: { onChange: () => void }) {
   const { has } = useAuth();
-  const d = useFetch<{ queue: Row[]; recent: Row[]; loans: Row[]; shareouts: Row[] }>('/owner/vikundi/payouts');
+  const d = useFetch<{ queue: Row[]; recent: Row[]; loans: Row[]; shareouts: Row[]; providerReady: boolean; providerLabel: string; settings: Row }>('/owner/vikundi/payouts');
+  const [fix, setFix] = useState<{ payout: Row; to: string } | null>(null);
   const [pay, setPay] = useState<Row | null>(null);
   const [send, setSend] = useState<{ title: string; to: string; amount: string; path: string; note: string } | null>(null);
+  const [tp, setTp] = useState<{ purpose: string; refId: string; lineMemberId?: string; to: string; amount: string } | null>(null);
   if (!d.data) return <Loading />;
+  const canPay = has('vikundi.payout');
+  const PL = d.data.providerLabel ?? 'Abliner';
+  // hali ya malipo + kitufe cha "Tuma kwa <akaunti>" kwa kila kitu kwenye dawati
+  const tpCell = (x: Row, purpose: string, refId: string, to: string, amount: string, lineMemberId?: string) => {
+    const p = x.payout as Row | null;
+    const live = p && ['QUOTING', 'SENDING', 'PENDING', 'UNKNOWN'].includes(p.status);
+    return <>
+      {p && <div style={{ fontSize: 12, marginBottom: 4 }}><Badge status={PO_ST[p.status]?.[0] ?? p.status} label={PO_ST[p.status]?.[1] ?? p.status} />
+        {p.status === 'FAILED' && p.lastError && <div style={{ color: 'var(--danger, #b42318)', maxWidth: 260 }}>{p.lastError}</div>}
+        {live && <div className="muted">{p.provider === 'TEEPAY' ? 'TeePay' : 'Abliner'} {p.reference ?? ''} · {dateTime(p.createdAt)}</div>}
+        {live && p.lastError && <div style={{ color: 'var(--warn, #b54708)', maxWidth: 260 }}>{p.lastError}</div>}
+        {live && canPay && Date.now() - new Date(p.createdAt).getTime() > 15 * 60_000 && <Button size="sm" variant="ghost" onClick={() => setFix({ payout: p, to })}>Thibitisha matokeo</Button>}</div>}
+      {canPay && d.data!.providerReady && !live && <Button size="sm" onClick={() => setTp({ purpose, refId, lineMemberId, to, amount })}>Tuma kwa {PL}</Button>}
+    </>;
+  };
   return (
     <>
+      <Alert kind={d.data.settings?.autoPayout ? 'ok' : 'warn'}>{!d.data.providerReady ? `${PL} haijawekwa kwenye Railway — malipo yote yanatumwa kwa mkono.`
+        : d.data.settings?.autoPayout ? `Mfumo unatuma pesa wenyewe kupitia ${PL} mara viongozi wakipitisha (hadi ${money(d.data.settings.autoPayoutMax)}). Zaidi ya hapo au yakishindwa, yanabaki hapa.`
+        : `Utumaji wa moja kwa moja umezimwa — bonyeza "Tuma kwa ${PL}" au "Nimetuma kwa mkono". Washa kwenye Mipangilio.`}</Alert>
       <Section pad={false} title="Msaada ulioidhinishwa — unasubiri kutumwa">
         {d.data.queue.length === 0 ? <Empty>Hakuna msaada unaosubiri kutumwa.</Empty> : (
           <div className="table-wrap"><table className="table">
@@ -173,10 +215,11 @@ function Payouts({ onChange }: { onChange: () => void }) {
               <tr key={x.id}>
                 <td><strong>{x.expense_no}</strong><div className="muted" style={{ fontSize: 12 }}>{CAT[x.category] ?? x.category} · {dateTime(x.approved_at)}</div></td>
                 <td>{x.groupName}<div className="muted" style={{ fontSize: 12 }}>{x.groupCode}</div></td>
-                <td>{x.beneficiary_name}<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{local(x.payout_phone)}</strong></div></td>
+                <td>{x.beneficiary_name}<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{local(x.payout_phone)}</strong>{x.payout_name ? ` · ${x.payout_name}` : ''}</div></td>
                 <td className="num"><strong>{money(x.amount)}</strong></td>
                 <td style={{ fontSize: 12 }}>{(x.decisions as Row[]).map((dd) => <div key={dd.memberId}>{dd.decision === 'APPROVE' ? '✓' : '✗'} {dd.name} ({ROLES[dd.role] ?? dd.role})</div>)}</td>
-                <td style={{ textAlign: 'right' }}>{has('vikundi.payout') && <Button size="sm" onClick={() => setPay(x)}>Nimetuma fedha</Button>}</td>
+                <td style={{ textAlign: 'right' }}>{tpCell(x, 'EXPENSE', x.id, `${x.beneficiary_name} (${local(x.payout_phone)})`, x.amount)}
+                  {canPay && !['QUOTING', 'SENDING', 'PENDING', 'UNKNOWN'].includes(x.payout?.status) && <div style={{ marginTop: 4 }}><Button size="sm" variant="ghost" onClick={() => setPay(x)}>Nimetuma kwa mkono</Button></div>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -192,7 +235,7 @@ function Payouts({ onChange }: { onChange: () => void }) {
                 <td>{x.groupName}<div className="muted" style={{ fontSize: 12 }}>{x.groupCode}</div></td>
                 <td>{x.name} ({x.memberNo})<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{x.payoutPhone}</strong></div></td>
                 <td className="num"><strong>{money(x.principal)}</strong></td><td className="num">{money(x.totalDue)}</td>
-                <td style={{ textAlign: 'right' }}>{has('vikundi.payout') && <Button size="sm" onClick={() => setSend({ title: `Tuma mkopo · ${x.loanNo}`, to: `${x.name} (${x.payoutPhone})`, amount: x.principal, path: `/owner/vikundi/loans/${x.id}/disbursed`, note: 'Mkopaji atapata SMS yenye kiasi cha kurejesha na tarehe ya mwisho.' })}>Nimetuma mkopo</Button>}</td>
+                <td style={{ textAlign: 'right' }}>{tpCell(x, 'LOAN', x.id, `${x.name} (${x.payoutPhone})`, x.principal)}{canPay && !['QUOTING', 'SENDING', 'PENDING', 'UNKNOWN'].includes(x.payout?.status) && <Button size="sm" variant="ghost" onClick={() => setSend({ title: `Tuma mkopo · ${x.loanNo}`, to: `${x.name} (${x.payoutPhone})`, amount: x.principal, path: `/owner/vikundi/loans/${x.id}/disbursed`, note: 'Mkopaji atapata SMS yenye kiasi cha kurejesha na tarehe ya mwisho.' })}>Nimetuma kwa mkono</Button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -207,7 +250,7 @@ function Payouts({ onChange }: { onChange: () => void }) {
                 <td>{x.groupName}<div className="muted" style={{ fontSize: 12 }}>{x.groupCode} · mzunguko {x.cycleNo}</div></td>
                 <td>{x.name} ({x.memberNo})<div className="muted" style={{ fontSize: 12 }}>Tuma kwa: <strong>{x.phone}</strong></div></td>
                 <td className="num">{x.shares}</td><td className="num"><strong>{money(x.payout)}</strong></td>
-                <td style={{ textAlign: 'right' }}>{has('vikundi.payout') && <Button size="sm" onClick={() => setSend({ title: `Lipa mgao · ${x.groupCode}`, to: `${x.name} (${x.phone})`, amount: x.payout, path: `/owner/vikundi/shareouts/${x.shareoutId}/lines/${x.memberId}/paid`, note: 'Mwanachama atapata SMS ya kuthibitisha mgao wake.' })}>Nimelipa</Button>}</td>
+                <td style={{ textAlign: 'right' }}>{tpCell(x, 'SHAREOUT', x.shareoutId, `${x.name} (${x.phone})`, x.payout, x.memberId)}{canPay && !['QUOTING', 'SENDING', 'PENDING', 'UNKNOWN'].includes(x.payout?.status) && <Button size="sm" variant="ghost" onClick={() => setSend({ title: `Lipa mgao · ${x.groupCode}`, to: `${x.name} (${x.phone})`, amount: x.payout, path: `/owner/vikundi/shareouts/${x.shareoutId}/lines/${x.memberId}/paid`, note: 'Mwanachama atapata SMS ya kuthibitisha mgao wake.' })}>Nimelipa kwa mkono</Button>}</td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -226,7 +269,58 @@ function Payouts({ onChange }: { onChange: () => void }) {
       </Section>
       {pay && <PaidModal x={pay} onClose={() => setPay(null)} onDone={() => { setPay(null); d.reload(); onChange(); }} />}
       {send && <SendModal x={send} onClose={() => setSend(null)} onDone={() => { setSend(null); d.reload(); onChange(); }} />}
+      {fix && <ResolveModal x={fix} onClose={() => setFix(null)} onDone={() => { setFix(null); d.reload(); onChange(); }} />}
+      {tp && <TeePaySend x={tp} label={PL} onClose={() => setTp(null)} onDone={() => { setTp(null); d.reload(); onChange(); }} />}
     </>
+  );
+}
+
+const PO_ST: Record<string, [string, string]> = { QUOTING: ['PENDING', 'Inaandaliwa'], SENDING: ['PENDING', 'Inatumwa'], PENDING: ['PENDING', 'Inashughulikiwa'],
+  UNKNOWN: ['PENDING', 'Inahakikiwa'], SUCCEEDED: ['ACTIVE', 'Imetumwa'], FAILED: ['REJECTED', 'Imeshindwa'] };
+
+/** Malipo ambayo mtoa huduma hajathibitisha kwa dakika 15+: mfanyakazi anakagua dashboard ya Abliner/TeePay na kuthibitisha */
+function ResolveModal({ x, onClose, onDone }: { x: { payout: Row; to: string }; onClose: () => void; onDone: () => void }) {
+  const [f, setF] = useState({ outcome: '', reference: '', note: '', confirmPassword: '' });
+  const act = useAction();
+  const prov = x.payout.provider === 'TEEPAY' ? 'TeePay' : 'Abliner';
+  return (
+    <Modal open title="Thibitisha matokeo ya malipo" onClose={onClose}
+      footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!f.outcome || !f.confirmPassword || f.note.trim().length < 5 || (f.outcome === 'SUCCEEDED' && !f.reference.trim())} onClick={async () => {
+        if (await act.run(() => api(`/owner/vikundi/payouts/${x.payout.id}/resolve`, { method: 'POST', body: f }))) onDone();
+      }}>Thibitisha</Button></>}>
+      <Alert>{act.error}</Alert>
+      <p><strong>{money(x.payout.amount)}</strong> kwa <strong>{x.to}</strong>. {prov} haijathibitisha matokeo. Fungua dashboard ya {prov}, tafuta muamala huu, kisha chagua ulichoona.</p>
+      <p className="muted" style={{ fontSize: 13 }}>Kabla ya kukubali uthibitisho wako, mfumo unauliza {prov} tena — {prov} ikitoa jibu la mwisho, jibu hilo ndilo linalotumika.</p>
+      <SelectField label="Kwenye dashboard ya mtoa huduma" value={f.outcome} onChange={(v) => setF({ ...f, outcome: v })}
+        options={[{ value: '', label: '— Chagua —' }, { value: 'SUCCEEDED', label: 'Pesa imetumwa na imefika' }, { value: 'FAILED', label: 'Pesa HAIKUTUMWA (hakuna muamala / umeshindwa)' }]} />
+      {f.outcome === 'SUCCEEDED' && <TextField label={`Kumbukumbu ya muamala (${prov})`} value={f.reference} onChange={(v) => setF({ ...f, reference: v })} />}
+      <TextField label="Ulichoona (maelezo mafupi)" value={f.note} onChange={(v) => setF({ ...f, note: v })} />
+      <TextField label="Nenosiri lako" type="password" value={f.confirmPassword} onChange={(v) => setF({ ...f, confirmPassword: v })} autoComplete="current-password" />
+    </Modal>
+  );
+}
+
+/** Tuma kupitia akaunti iliyochaguliwa (Abliner / TeePay) sasa (nenosiri) — matokeo yanaonekana papo hapo */
+function TeePaySend({ x, label, onClose, onDone }: { x: { purpose: string; refId: string; lineMemberId?: string; to: string; amount: string }; label: string; onClose: () => void; onDone: () => void }) {
+  const [pw, setPw] = useState('');
+  const [res, setRes] = useState<Row | null>(null);
+  const act = useAction();
+  return (
+    <Modal open title={`Tuma kwa ${label}`} onClose={res ? onDone : onClose}
+      footer={res ? <Button onClick={onDone}>Sawa</Button> : <><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!pw} onClick={async () => {
+        const r = await act.run(() => api<Row>('/owner/vikundi/payouts/send', { method: 'POST', body: { purpose: x.purpose, refId: x.refId, lineMemberId: x.lineMemberId, confirmPassword: pw } }));
+        if (r) setRes(r.payout ?? r);
+      }}>Tuma {money(x.amount)}</Button></>}>
+      <Alert>{act.error}</Alert>
+      {res ? <Alert kind={res.status === 'SUCCEEDED' ? 'ok' : res.status === 'FAILED' ? 'error' : 'warn'}>
+        {res.status === 'SUCCEEDED' ? `Imetumwa. Kumbukumbu ya ${label}: ${res.reference}. Wahusika wamejulishwa kwa SMS.`
+          : res.status === 'FAILED' ? `Imeshindwa: ${res.lastError ?? ''}. Hakuna pesa iliyotoka — unaweza kujaribu tena au kulipa kwa mkono.`
+          : `${label} inashughulikia. Matokeo yatathibitishwa yenyewe (webhook / ukaguzi wa kila dakika 2).`}</Alert>
+      : <>
+        <p>Mfumo utatuma <strong>{money(x.amount)}</strong> kwa <strong>{x.to}</strong> kutoka salio la {label}. Makato ya kutuma yanakaguliwa kwanza; itawekwa "Imelipwa" TU {label} ikithibitisha.</p>
+        <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+      </>}
+    </Modal>
   );
 }
 

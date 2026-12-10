@@ -101,6 +101,8 @@ const MARKERS: Record<string, string[]> = {
   '0017_rebrand_dukalangu': [
     "select not exists (select 1 from platform_settings where key = 'business.profile' and upper(trim(value->>'companyName')) in ('NAYA GROUP', 'NAYA'))",
   ],
+  '0050_expense_payout_name': ["select exists (select 1 from information_schema.columns where table_name = 'vikundi_expenses' and column_name = 'payout_name')"],
+  '0049_vikundi_payouts': ["select to_regclass('public.vikundi_payouts') is not null"],
   '0048_vicoba': [
     "select to_regclass('public.vikundi_shareouts') is not null and exists (select 1 from information_schema.columns where table_name = 'vikundi_payments' and column_name = 'loan_id') and not exists (select 1 from vikundi_groups where type not in ('FRIENDS_FAMILY', 'VICOBA'))",
   ],

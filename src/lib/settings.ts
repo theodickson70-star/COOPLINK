@@ -45,7 +45,19 @@ export interface BusinessProfile {
 }
 
 /** v2.11: COOPLINK VIKUNDI — ada ya usajili ya kila mwanachama (mara moja) */
-export interface VikundiConfig { joinFee: number }
+export interface VikundiConfig {
+  joinFee: number;
+  /** Malipo ya vikundi (msaada, mikopo, mgao) yatumwe na mfumo wenyewe kupitia TeePay baada ya viongozi kuidhinisha */
+  autoPayout: boolean;
+  /** Kiasi cha juu kinachotumwa chenyewe; zaidi ya hapo kinasubiri mfanyakazi wa Fedha kubonyeza "Tuma kwa TeePay" */
+  autoPayoutMax: number;
+  /** Ada (makato) ya kutuma: GROUP = inabebwa na kikundi husika (mpokeaji anapata kiasi kamili); COOPLINK = CoopLink inaibeba */
+  payoutFeeFrom: 'GROUP' | 'COOPLINK';
+  /** Jumla ya juu inayotumwa chenyewe kwa kikundi kimoja kwa siku; zaidi ya hapo inasubiri mfanyakazi wa Fedha */
+  groupDailyMax: number;
+  /** v2.17: akaunti ambayo pesa za vikundi zinatoka. ABLINER = salio lilipo michango ya vikundi (chaguo-msingi) */
+  payoutProvider: 'ABLINER' | 'TEEPAY';
+}
 
 export const DEFAULTS = {
   config: { defaultTrialDays: 14, defaultGraceDays: 7, expiringWindowDays: 14, enforceSubscriptions: true, currency: 'TZS' } as PlatformConfig,
@@ -55,7 +67,7 @@ export const DEFAULTS = {
   maintenance: { enabled: false, message: 'Mfumo uko kwenye matengenezo. Tafadhali jaribu tena baadaye.' } as Maintenance,
   banner: { enabled: false, message: '', tone: 'info' } as Banner,
   switches: { mobilePayments: true, sms: true, farmerPortal: true, nameLookup: true } as Switches,
-  vikundi: { joinFee: 1240 } as VikundiConfig,
+  vikundi: { joinFee: 1240, autoPayout: false, autoPayoutMax: 500_000, payoutFeeFrom: 'GROUP', groupDailyMax: 1_000_000, payoutProvider: 'ABLINER' } as VikundiConfig,
   'sms.events': SMS_EVENT_DEFAULTS as Record<SmsKind, boolean>,
   'sms.limits': { broadcastPerMonth: 1000, pricePerSms: 20, quietStart: 21, quietEnd: 7 } as SmsLimits,
   'integrations.tests': {} as IntegrationTests,

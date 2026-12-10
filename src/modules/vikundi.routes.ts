@@ -20,10 +20,11 @@ import { scheduleFlush, sendNow } from '../lib/sms';
 import { D, fmt2 } from '../lib/money';
 import { lockMinutes, weakPin } from './farmer.routes';
 import {
-  abandonVikundiPayment, addMember, eatMonth, fineDeadline, lateMembers, monthLabel, resendAccess, smsFine, smsNewMember, unpaidFines, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
+  abandonVikundiPayment, addMember, eatMonth, ffNextRole, smsExpenseStep, smsExpenseToRole, fineDeadline, lateMembers, monthLabel, resendAccess, smsFine, smsNewMember, unpaidFines, sendWelcome, groupBalance, isLeader, local, memberTotals, myStats, newPin, requestVikundiPayment, smsExpenseApproved,
   smsExpenseRejected, smsExpenseRequested, syncVikundiPayment, tsh, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES,
 } from '../lib/vikundi';
 import { TeePayError } from '../lib/teepay';
+import { autoPayout } from '../lib/vikundi-payout';
 import { computeShareout, decideLoan, decideShareout, isVicoba, loanView, requestLoan, requestShareout, vicobaState } from '../lib/vicoba';
 import { lookupEnabled, resolvePhoneName } from '../lib/name-lookup';
 
@@ -146,7 +147,8 @@ vikundiRouter.get('/groups/:id', pinChanged, ah(async (req, res) => {
     groupBalance(db, g.id), memberTotals(db, g.id),
     db.execute(sql`select x.id, x.expense_no as "expenseNo", x.category, x.beneficiary_name as "beneficiaryName", x.amount, x.reason, x.status, x.decisions,
       x.requested_by_member_id as "requestedByMemberId", x.created_at as "createdAt", x.approved_at as "approvedAt", x.paid_at as "paidAt", x.paid_ref as "paidRef",
-      x.payout_phone as "payoutPhone", p.name as "requestedBy"
+      x.payout_phone as "payoutPhone", x.payout_name as "payoutName", p.name as "requestedBy",
+      (select po.fee from vikundi_payouts po where po.purpose = 'EXPENSE' and po.ref_id = x.id and po.status = 'SUCCEEDED' and po.fee_from = 'GROUP' limit 1) as "fee"
       from vikundi_expenses x join vikundi_members rm on rm.id = x.requested_by_member_id join vikundi_people p on p.id = rm.person_id
       where x.group_id = ${g.id} order by x.created_at desc limit 100`),
     db.select({ id: VP.id, kind: VP.kind, amount: VP.amount, shares: VP.shares, status: VP.status, receiptNo: VP.receiptNo, paidAt: VP.paidAt, createdAt: VP.createdAt, phone: VP.phone, abandonedAt: VP.abandonedAt })
@@ -204,6 +206,7 @@ vikundiRouter.post('/loans/:id/decide', pinChanged, ah(async (req, res) => {
   await checkPin(req, b.pin);
   const u = await decideLoan(m, req.vkPerson!.name, id, b.decision, b.note);
   scheduleFlush(300);
+  if (u.status === 'APPROVED') autoPayout('LOAN', u.id); // mfumo unatuma kupitia akaunti iliyochaguliwa (Abliner/TeePay) kama Owner amewasha
   await log(req, `VIKUNDI_LOAN_${b.decision}`, id, { loanNo: l.loanNo, status: u.status });
   res.json({ loan: loanView(u) });
 }));
@@ -251,6 +254,10 @@ vikundiRouter.post('/shareouts/:id/decide', pinChanged, ah(async (req, res) => {
   await checkPin(req, b.pin);
   const u = await decideShareout(m, req.vkPerson!.name, id, b.decision);
   scheduleFlush(300);
+  if (u.status === 'APPROVED') {
+    const lines = ((u.lines as { memberId: string; payout: string }[]) ?? []).filter((l) => Number(l.payout) > 0);
+    void (async () => { for (const l of lines) autoPayout('SHAREOUT', u.id, l.memberId); })();
+  }
   await log(req, `VIKUNDI_SHAREOUT_${b.decision}`, id, { cycleNo: s.cycleNo, status: u.status });
   res.json({ shareout: u });
 }));
@@ -538,8 +545,15 @@ vikundiRouter.post('/groups/:id/expenses', pinChanged, ah(async (req, res) => {
   }).parse(req.body);
   const { m, g } = await myMembership(req, id);
   leaderOnly(m);
+  // Friends & Family: ombi la kutoa pesa linaanzishwa na Katibu tu
+  const ff = !isVicoba(g);
+  if (ff && m.role !== 'KATIBU') throw forbidden('Ombi la kutoa pesa linaanzishwa na Katibu wa kikundi');
   if (!(await bcrypt.compare(b.pin, req.vkPerson!.pinHash))) throw new AppError(400, 'BAD_PIN', 'PIN si sahihi');
   if (g.status !== 'ACTIVE') throw badRequest('Kikundi kimesimamishwa');
+  // ulinzi: namba ya kupokea lazima iwe imesajiliwa kwenye mobile money; jina lake linaonyeshwa kwa viongozi kabla ya kuidhinisha
+  const look = await resolvePhoneName(b.payoutPhone);
+  if (look.status === 'NOT_FOUND') throw badRequest(`Namba ${local(b.payoutPhone)} haijasajiliwa kwenye mobile money — pesa haiwezi kutumwa huko`);
+  const payoutName = look.status === 'FOUND' ? look.name : null;
   const out = await db.transaction(async (tx) => {
     await tx.execute(sql`select 1 from vikundi_groups where id = ${g.id} for update`);
     if (b.beneficiaryMemberId && !(await tx.query.vikundiMembers.findFirst({ where: and(eq(M.id, b.beneficiaryMemberId), eq(M.groupId, g.id)) }))) throw badRequest('Mnufaika si mwanachama wa kikundi hiki');
@@ -549,12 +563,13 @@ vikundiRouter.post('/groups/:id/expenses', pinChanged, ah(async (req, res) => {
     if (D(b.amount).plus(pending).gt(bal.available)) throw badRequest(`Kuna maombi mengine yanayosubiri (${tsh(pending)}). Salio halitoshi kwa yote — subirini yaamuliwe kwanza.`);
     const [e] = await tx.insert(X).values({
       groupId: g.id, expenseNo: `VKM-${String(await vkNext(tx, 'EXPENSE')).padStart(6, '0')}`, category: b.category, beneficiaryMemberId: b.beneficiaryMemberId ?? null,
-      beneficiaryName: b.beneficiaryName, payoutPhone: b.payoutPhone, amount: fmt2(b.amount), reason: b.reason, requestedByMemberId: m.id,
+      beneficiaryName: b.beneficiaryName, payoutPhone: b.payoutPhone, payoutName, amount: fmt2(b.amount), reason: b.reason, requestedByMemberId: m.id,
       // aliyeomba amethibitisha kwa PIN yake: idhini ya kwanza kati ya tatu
       decisions: [{ memberId: m.id, name: req.vkPerson!.name, role: m.role, decision: 'APPROVE', note: 'Ameomba', at: new Date().toISOString() }],
     }).returning();
     await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_EXPENSE_REQUEST', entity: 'VikundiExpense', entityId: e.id, after: { group: g.code, amount: e.amount, by: m.memberNo }, ip: req.ip ?? null });
-    await smsExpenseRequested(tx, e, g, req.vkPerson!.name);
+    if (ff) await smsExpenseToRole(tx, e, g, 'MWEKA_HAZINA'); // hatua ya 2: Mweka hazina anakagua
+    else await smsExpenseRequested(tx, e, g, req.vkPerson!.name);
     return e;
   });
   res.status(201).json({ expense: out });
@@ -576,21 +591,30 @@ vikundiRouter.post('/expenses/:id/decide', pinChanged, ah(async (req, res) => {
     const decisions = (e.decisions as { memberId: string; decision: string }[]) ?? [];
     if (e.requestedByMemberId === m.id || decisions.some((d) => d.memberId === m.id)) throw conflict('Tayari umetoa uamuzi wako kwa ombi hili');
     const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
+    // Friends & Family: hatua kwa mpangilio — Mweka hazina kwanza, kisha Mwenyekiti
+    const ff = !isVicoba(g);
+    const turn = ff ? ffNextRole(decisions as { role?: string; decision: string }[]) : null;
+    if (ff && turn && m.role !== turn) throw forbidden(`Ombi hili liko kwa ${VK_ROLES[turn]} sasa`);
     const next = [...decisions, { memberId: m.id, name: req.vkPerson!.name, role: m.role, decision: b.decision, note: b.note ?? null, at: new Date().toISOString() }];
     const approvals = next.filter((d) => d.decision === 'APPROVE').length;
     let status = e.status;
     if (b.decision === 'REJECT') status = 'REJECTED';
-    else if (approvals >= VK_APPROVALS) {
+    else if (ff ? ffNextRole(next) === null : approvals >= VK_APPROVALS) {
       const bal = await groupBalance(tx, g.id);
       if (D(e.amount).gt(bal.available)) throw badRequest(`Salio linalopatikana (${tsh(bal.available)}) halitoshi kuidhinisha ombi hili`);
       status = 'APPROVED';
     }
     const [u] = await tx.update(X).set({ decisions: next, status, approvedAt: status === 'APPROVED' ? new Date() : null }).where(eq(X.id, id)).returning();
     await tx.insert(schema.auditLogs).values({ action: `VIKUNDI_EXPENSE_${b.decision}`, entity: 'VikundiExpense', entityId: id, after: { by: m.memberNo, status }, ip: req.ip ?? null });
-    if (status === 'APPROVED') await smsExpenseApproved(tx, u, g);
-    if (status === 'REJECTED') await smsExpenseRejected(tx, u, g, req.vkPerson!.name);
+    if (ff && m.role === 'MWEKA_HAZINA') {
+      // hatua ya 3: wajumbe wote wanajulishwa uamuzi wa Mweka hazina; hatua ya 4: Mwenyekiti anaombwa kuamua
+      await smsExpenseStep(tx, u, g, b.decision === 'APPROVE');
+      if (status === 'PENDING_APPROVAL') await smsExpenseToRole(tx, u, g, 'MWENYEKITI');
+    } else if (status === 'REJECTED') await smsExpenseRejected(tx, u, g, req.vkPerson!.name, ff);
+    if (status === 'APPROVED') await smsExpenseApproved(tx, u, g); // hatua ya 5: kwa wajumbe wote; ombi linakwenda CoopLink
     return u;
   });
+  if (out.status === 'APPROVED') autoPayout('EXPENSE', out.id); // mfumo unatuma kupitia akaunti iliyochaguliwa (Abliner/TeePay) kama Owner amewasha
   res.json({ expense: out });
 }));
 

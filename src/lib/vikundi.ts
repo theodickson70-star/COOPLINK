@@ -92,19 +92,21 @@ export async function groupBalance(tx: DbOrTx, groupId: string) {
   if (g?.type === 'VICOBA') {
     // VICOBA: salio = mfuko wa mikopo + mfuko wa jamii; msaada (matumizi) unatoka mfuko wa jamii tu
     const f = await vicobaFunds(tx, g);
-    return { collected: f.cycleValue, fines: f.fines, paid: f.expensesPaid, reserved: f.reserved, balance: fmt2(D(f.loanFund).plus(f.socialFund)),
+    return { fees: f.fees, collected: f.cycleValue, fines: f.fines, paid: f.expensesPaid, reserved: f.reserved, balance: fmt2(D(f.loanFund).plus(f.socialFund)),
       available: f.socialAvailable, contributors: f.shareholders, vicoba: f };
   }
-  const [r] = (await tx.execute<{ collected: string; fines: string; paid: string; reserved: string; contributors: number }>(sql`
+  const [r] = (await tx.execute<{ collected: string; fines: string; fees: string; paid: string; reserved: string; contributors: number }>(sql`
     select
       coalesce((select sum(amount) from vikundi_payments where group_id = ${groupId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED'), 0)::text as collected,
       coalesce((select sum(amount) from vikundi_payments where group_id = ${groupId} and kind = 'FINE' and status = 'SUCCEEDED'), 0)::text as fines,
+      coalesce((select sum(fee) from vikundi_payouts where group_id = ${groupId} and status = 'SUCCEEDED' and fee_from = 'GROUP'), 0)::text as fees,
       coalesce((select sum(amount) from vikundi_expenses where group_id = ${groupId} and status = 'PAID'), 0)::text as paid,
       coalesce((select sum(amount) from vikundi_expenses where group_id = ${groupId} and status = 'APPROVED'), 0)::text as reserved,
       (select count(distinct member_id) from vikundi_payments where group_id = ${groupId} and kind = 'CONTRIBUTION' and status = 'SUCCEEDED')::int as contributors`)).rows;
   // salio = michango + faini zilizolipwa - msaada uliotolewa (faini ni fedha za kikundi)
-  const balance = D(r.collected).plus(r.fines).minus(r.paid);
-  return { collected: fmt2(r.collected), fines: fmt2(r.fines), paid: fmt2(r.paid), reserved: fmt2(r.reserved), balance: fmt2(balance), available: fmt2(balance.minus(r.reserved)), contributors: r.contributors, vicoba: null };
+  // makato ya kutuma pesa (TeePay) yanabebwa na kikundi: yanapunguza salio lake
+  const balance = D(r.collected).plus(r.fines).minus(r.paid).minus(r.fees);
+  return { fees: fmt2(r.fees), collected: fmt2(r.collected), fines: fmt2(r.fines), paid: fmt2(r.paid), reserved: fmt2(r.reserved), balance: fmt2(balance), available: fmt2(balance.minus(r.reserved)), contributors: r.contributors, vicoba: null };
 }
 
 /** Wanachama na jumla ya michango ya kila mmoja (uwazi: kila mwanachama anaona) */
@@ -470,8 +472,8 @@ export async function smsExpenseApproved(tx: DbOrTx, e: typeof X.$inferSelect, g
   await smsVk(tx, 'VIKUNDI_EXPENSE', await activePhones(tx, g.id), vkText(g.name, `${tsh(e.amount)} kwa ${e.beneficiaryName} (${catOf(e.category)}) limeidhinishwa na viongozi ${VK_APPROVALS}. Fedha zitatumwa.`), e.id);
 }
 /** Kiongozi amekataa: viongozi wanajulishwa */
-export async function smsExpenseRejected(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, byName: string) {
-  await smsVk(tx, 'VIKUNDI_EXPENSE', (await leadersOf(tx, g.id)).map((l) => l.phone), vkText(g.name, `Ombi ${e.expenseNo} la ${tsh(e.amount)} kwa ${e.beneficiaryName} limekataliwa na ${first(byName)}.`), e.id);
+export async function smsExpenseRejected(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, byName: string, toAll = false) {
+  await smsVk(tx, 'VIKUNDI_EXPENSE', toAll ? await activePhones(tx, g.id) : (await leadersOf(tx, g.id)).map((l) => l.phone), vkText(g.name, `Ombi ${e.expenseNo} la ${tsh(e.amount)} kwa ${e.beneficiaryName} limekataliwa na ${first(byName)}.`), e.id);
 }
 /** Fedha zimetolewa: wanachama wote wanajulishwa pamoja na salio jipya */
 export async function smsExpensePaid(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect) {
@@ -540,4 +542,75 @@ export async function unpaidFines(memberId: string) {
 /** SMS ya faini (kwa sender ID ya COOPLINK, ndani ya herufi 160) */
 export async function smsFine(tx: DbOrTx, phone: string | string[], group: string, body: string, refId: string) {
   await smsVk(tx, 'VIKUNDI_FINE', phone, vkText(group, body), refId);
+}
+
+
+/**
+ * Msaada/matumizi yamelipwa (kwa mkono na mfanyakazi wa Fedha, au na mfumo kupitia TeePay).
+ * Inahitaji idhini ya viongozi wote 3 na salio la kutosha. Wanachama wote wanajulishwa kwa SMS.
+ */
+export async function markExpensePaid(tx: DbOrTx, id: string, o: { method: string; reference: string; note?: string | null; userId: string | null; viaPayoutId?: string }) {
+  await tx.execute(sql`select 1 from vikundi_expenses where id = ${id} for update`);
+  const e = await tx.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
+  if (!e) throw notFound('Ombi');
+  if (e.status !== 'APPROVED') throw conflict(e.status === 'PAID' ? 'Tayari limelipwa' : 'Ombi hili halijaidhinishwa na viongozi wa kikundi');
+  const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
+  assertExpensePolicy(e, g);
+  if (!o.viaPayoutId) await assertNoLivePayout(tx, 'EXPENSE', id);
+  const bal = await groupBalance(tx, g.id);
+  // VICOBA: msaada unatoka mfuko wa jamii tu (mfuko wa mikopo ni wa hisa za wanachama)
+  const cash = bal.vicoba ? bal.vicoba.socialFund : bal.balance;
+  if (!o.viaPayoutId && Number(cash) < Number(e.amount)) throw badRequest(`${bal.vicoba ? 'Mfuko wa jamii' : 'Salio la kikundi'} (TSh ${cash}) halitoshi kulipa ombi hili`);
+  const [u] = await tx.update(X).set({ status: 'PAID', paidAt: new Date(), paidRef: o.reference, paidMethod: o.method, paidNote: o.note ?? null, paidByUserId: o.userId })
+    .where(eq(X.id, id)).returning();
+  await smsExpensePaid(tx, u, g);
+  return { expense: u, before: e, group: g };
+}
+
+/** Malipo ya TeePay yanayoendelea au yaliyofanikiwa kwa kitu hiki — malipo ya mkono yanazuiwa ili pesa isitoke mara mbili */
+export async function assertNoLivePayout(tx: DbOrTx, purpose: 'EXPENSE' | 'LOAN' | 'SHAREOUT', refId: string, lineMemberId?: string) {
+  const [r] = (await tx.execute<{ status: string }>(sql`select status from vikundi_payouts where purpose = ${purpose} and ref_id = ${refId}
+    and coalesce(line_member_id, '00000000-0000-0000-0000-000000000000'::uuid) = coalesce(${lineMemberId ?? null}::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+    and status <> 'FAILED' limit 1`)).rows;
+  if (r) throw conflict(r.status === 'SUCCEEDED' ? 'Malipo haya yameshatumwa na mfumo kupitia TeePay' : 'Mfumo unatuma malipo haya kupitia TeePay sasa hivi — subiri matokeo kabla ya kulipa kwa mkono');
+}
+
+
+// ------------------------------ FRIENDS & FAMILY: utaratibu wa kutoa pesa (v2.16) ------------------------------
+//  1. Katibu anaanzisha ombi (fomu + PIN).  2. Mweka hazina anakagua: anaidhinisha au kukataa.
+//  3. Wajumbe wote wanapata SMS ya uamuzi wa Mweka hazina.  4. Mwenyekiti anaidhinisha au kukataa.
+//  5. Mwenyekiti akipitisha: ombi linakwenda CoopLink (Dawati la malipo / TeePay) na wajumbe wote wanajulishwa.
+export const FF_STEPS = ['MWEKA_HAZINA', 'MWENYEKITI'] as const;
+/** Nani anafuata kuamua ombi la Friends & Family (null = wote wameidhinisha) */
+export function ffNextRole(decisions: { role?: string; decision: string }[]) {
+  return FF_STEPS.find((r) => !decisions.some((d) => d.role === r && d.decision === 'APPROVE')) ?? null;
+}
+const catLabel = (c: string) => VK_CATEGORIES[c as keyof typeof VK_CATEGORIES] ?? c;
+/** Ombi jipya au hatua mpya: kiongozi anayefuata anajulishwa kuingia kuamua */
+export async function smsExpenseToRole(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, role: string) {
+  const l = (await leadersOf(tx, g.id)).find((x) => x.role === role);
+  if (l) await smsVk(tx, 'VIKUNDI_EXPENSE', l.phone, vkText(g.name, `Ombi ${e.expenseNo}: ${tsh(e.amount)} (${catLabel(e.category)}) kwa ${e.beneficiaryName} linasubiri uamuzi wako. Ingia cooplink.site/vikundi`), e.id);
+}
+/** Uamuzi wa Mweka hazina: wajumbe wote wanajulishwa */
+export async function smsExpenseStep(tx: DbOrTx, e: typeof X.$inferSelect, g: typeof G.$inferSelect, approved: boolean) {
+  await smsVk(tx, 'VIKUNDI_EXPENSE', await activePhones(tx, g.id), vkText(g.name, approved
+    ? `Mweka hazina ameidhinisha ombi ${e.expenseNo}: ${tsh(e.amount)} kwa ${e.beneficiaryName} (${catLabel(e.category)}). Sasa linasubiri Mwenyekiti.`
+    : `Mweka hazina amekataa ombi ${e.expenseNo}: ${tsh(e.amount)} kwa ${e.beneficiaryName}. Fedha hazitatolewa.`), e.id);
+}
+
+
+/**
+ * Kanuni za ulinzi kabla pesa ya msaada haijatoka (kwa mkono au kupitia TeePay):
+ *  - Friends & Family: Katibu ndiye aliyeomba, kisha Mweka hazina NA Mwenyekiti wameidhinisha (watu watatu tofauti), kwa mpangilio huo.
+ *  - VICOBA: viongozi watatu tofauti wameidhinisha.
+ */
+export function assertExpensePolicy(e: typeof X.$inferSelect, g: typeof G.$inferSelect) {
+  const ds = ((e.decisions as { memberId: string; role?: string; decision: string }[]) ?? []);
+  const ok = ds.filter((d) => d.decision === 'APPROVE');
+  if (new Set(ok.map((d) => d.memberId)).size < VK_APPROVALS) throw conflict(`Ombi hili lina idhini ${new Set(ok.map((d) => d.memberId)).size} tu — fedha zinatolewa viongozi wote ${VK_APPROVALS} wakiidhinisha`);
+  if (g.type !== 'VICOBA') {
+    const order = ok.map((d) => d.role);
+    if (order[0] !== 'KATIBU' || order.indexOf('MWEKA_HAZINA') < 1 || order.indexOf('MWENYEKITI') < order.indexOf('MWEKA_HAZINA'))
+      throw conflict('Ombi hili halikupita utaratibu: Katibu -> Mweka hazina -> Mwenyekiti');
+  }
 }

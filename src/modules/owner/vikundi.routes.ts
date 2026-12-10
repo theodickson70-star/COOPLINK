@@ -6,6 +6,9 @@
 import { Router } from 'express';
 import { enqueue, scheduleFlush } from '../../lib/sms';
 import { staffWith } from '../../lib/reminders';
+import { PROVIDER_LABEL, providerReady, resolvePayout, startPayout, syncPayout, type PayoutProvider } from '../../lib/vikundi-payout';
+import { ABLINER_MIN_PAYOUT, ablinerBalance, ablinerConfig } from '../../lib/abliner';
+import { getCapabilities, teepayConfig } from '../../lib/teepay';
 import { isVicoba, markLoanDisbursed, markShareoutLinePaid, vicobaState } from '../../lib/vicoba';
 import { z } from 'zod';
 import { desc, eq, sql } from 'drizzle-orm';
@@ -16,7 +19,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, local, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, local, markExpensePaid, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -123,12 +126,33 @@ ownerVikundiRouter.get('/payouts', requirePermission('vikundi.read'), ah(async (
     where s.status = 'APPROVED' order by s.approved_at asc`);
   const shareouts = so.rows.flatMap((s) => (s.lines ?? []).filter((l) => !l.paidAt && Number(l.payout) > 0)
     .map((l) => ({ shareoutId: s.id, cycleNo: s.cycleNo, groupName: s.groupName, groupCode: s.groupCode, approvedAt: s.approvedAt, ...l })));
-  res.json({ queue: rows, recent, categories: VK_CATEGORIES, loans, shareouts });
+  // hali ya malipo ya TeePay ya kila kitu (inatumwa / imeshindwa na sababu)
+  const pos = await db.select().from(schema.vikundiPayouts).orderBy(sql`${schema.vikundiPayouts.createdAt} desc`).limit(300);
+  const last = (purpose: string, refId: string, line?: string) => pos.find((p) => p.purpose === purpose && p.refId === refId && (p.lineMemberId ?? undefined) === line) ?? null;
+  const view = (p: typeof pos[number] | null) => p && { id: p.id, status: p.status, statusDetail: p.statusDetail, lastError: p.lastError, reference: p.reference, fee: p.fee, amount: p.amount, trigger: p.trigger, provider: p.provider, total: p.total, createdAt: p.createdAt, updatedAt: p.updatedAt };
+  res.json({
+    queue: (rows as { id: string }[]).map((x) => ({ ...x, payout: view(last('EXPENSE', x.id)) })), recent, categories: VK_CATEGORIES,
+    loans: loans.map((x) => ({ ...x, payout: view(last('LOAN', (x as unknown as { id: string }).id)) })),
+    shareouts: shareouts.map((x) => ({ ...x, payout: view(last('SHAREOUT', x.shareoutId, x.memberId)) })),
+    payouts: pos.slice(0, 30).map(view),
+    ...(await (async () => {
+      const settings = await getSetting('vikundi');
+      const provider: PayoutProvider = settings.payoutProvider === 'TEEPAY' ? 'TEEPAY' : 'ABLINER';
+      return { provider, providerLabel: PROVIDER_LABEL[provider], providerReady: providerReady(provider), teepay: providerReady(provider), settings };
+    })()),
+  });
 }));
 
 ownerVikundiRouter.get('/settings', requirePermission('vikundi.read'), ah(async (_req, res) => res.json(await getSetting('vikundi', { fresh: true }))));
 ownerVikundiRouter.put('/settings', requirePermission('vikundi.manage'), ah(async (req, res) => {
-  const b = z.object({ joinFee: z.coerce.number().int().min(500, 'Kiwango cha chini cha malipo ya simu ni TSh 500').max(100_000) }).parse(req.body);
+  const b = z.object({
+    joinFee: z.coerce.number().int().min(500, 'Kiwango cha chini cha malipo ya simu ni TSh 500').max(100_000),
+    autoPayout: z.boolean().default(false),
+    autoPayoutMax: z.coerce.number().int().min(1000).max(5_000_000).default(500_000),
+    payoutFeeFrom: z.enum(['GROUP', 'COOPLINK']).default('GROUP'),
+    groupDailyMax: z.coerce.number().int().min(1000).max(50_000_000).default(1_000_000),
+    payoutProvider: z.enum(['ABLINER', 'TEEPAY']).default('ABLINER'),
+  }).parse(req.body);
   await requireReauth(req);
   const before = await getSetting('vikundi', { fresh: true });
   await db.transaction(async (tx) => {
@@ -136,6 +160,58 @@ ownerVikundiRouter.put('/settings', requirePermission('vikundi.manage'), ah(asyn
     await audit(tx, req, { action: 'VIKUNDI_SETTINGS', entity: 'PlatformSetting', entityId: null, before, after: b });
   });
   res.json(b);
+}));
+
+/**
+ * Je, akaunti iliyochaguliwa inaweza kutuma pesa? Inasomwa moja kwa moja kutoka kwa mtoa huduma.
+ * Salio la akaunti ya Abliner linaonyeshwa kwa wafanyakazi wa CoopLink TU (vikundi havilioni kamwe).
+ */
+ownerVikundiRouter.get('/payout-check', requirePermission('vikundi.read'), ah(async (req, res) => {
+  const cfg = await getSetting('vikundi', { fresh: true });
+  const provider: PayoutProvider = req.query.provider === 'TEEPAY' ? 'TEEPAY' : req.query.provider === 'ABLINER' ? 'ABLINER' : (cfg.payoutProvider === 'TEEPAY' ? 'TEEPAY' : 'ABLINER');
+  if (provider === 'ABLINER') {
+    if (!ablinerConfig().enabled) return res.json({ provider, configured: false, payouts: false, message: 'ABLINER_API_KEY / ABLINER_WEBHOOK_SECRET hazipo kwenye Railway' });
+    try {
+      const balance = await ablinerBalance();
+      return res.json({ provider, configured: true, payouts: true, balance, minPayout: ABLINER_MIN_PAYOUT,
+        message: `Abliner imeunganishwa. Pesa za vikundi zitatoka kwenye salio la Abliner (kiwango cha chini cha kutuma TSh ${ABLINER_MIN_PAYOUT.toLocaleString('en-US')})` });
+    } catch (e) {
+      return res.json({ provider, configured: true, payouts: false, message: `Imeshindikana kuwasiliana na Abliner: ${(e as Error).message}` });
+    }
+  }
+  if (!teepayConfig().enabled) return res.json({ provider, configured: false, payouts: false, message: 'TEEPAY_API_KEY haipo kwenye Railway' });
+  try {
+    const c = (await getCapabilities()).data;
+    const ok = !!(c.features?.payouts || c.features?.disbursement_create);
+    res.json({ provider, configured: true, payouts: ok, environment: c.environment, releaseStage: c.release_stage ?? null,
+      message: ok ? 'Ufunguo wa TeePay una ruhusa ya kutuma pesa' : 'Ufunguo wa TeePay HAUNA ruhusa ya kutuma pesa (disbursement:create) — omba TeePay waiwashe' });
+  } catch (e) {
+    res.json({ provider, configured: true, payouts: false, message: `Imeshindikana kuwasiliana na TeePay: ${(e as Error).message}` });
+  }
+}));
+
+/** Mfanyakazi wa Fedha: tuma kupitia TeePay sasa (nenosiri linahitajika). Hakuna kikomo cha "auto" hapa. */
+ownerVikundiRouter.post('/payouts/send', requirePermission('vikundi.payout'), ah(async (req, res) => {
+  const b = z.object({ purpose: z.enum(['EXPENSE', 'LOAN', 'SHAREOUT']), refId: z.string().uuid(), lineMemberId: z.string().uuid().optional(),
+    confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  const r = await startPayout(b.purpose, b.refId, { trigger: 'USER', userId: req.auth!.userId, lineMemberId: b.lineMemberId });
+  await audit(db, req, { action: 'VIKUNDI_PAYOUT_REQUESTED', entity: 'VikundiPayout', entityId: 'payout' in r && r.payout ? r.payout.id : null, after: { purpose: b.purpose, refId: b.refId, lineMemberId: b.lineMemberId ?? null } });
+  res.json(r);
+}));
+ownerVikundiRouter.post('/payouts/:id/sync', requirePermission('vikundi.payout'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  res.json({ payout: await syncPayout(id) });
+}));
+/** Thibitisha matokeo ya malipo ambayo mtoa huduma hajathibitisha (baada ya kukagua dashboard yake). Nenosiri + sababu. */
+ownerVikundiRouter.post('/payouts/:id/resolve', requirePermission('vikundi.payout'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ outcome: z.enum(['SUCCEEDED', 'FAILED']), reference: z.string().trim().max(120).optional(),
+    note: z.string().trim().min(5, 'Eleza ulichoona kwenye dashboard').max(300), confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  const payout = await resolvePayout(id, { outcome: b.outcome, reference: b.reference, note: b.note, userId: req.auth!.userId });
+  await audit(db, req, { action: 'VIKUNDI_PAYOUT_RESOLVED', entity: 'VikundiPayout', entityId: id, after: { outcome: b.outcome, reference: b.reference ?? null, note: b.note, result: payout.status } });
+  res.json({ payout });
 }));
 
 /** SMS za vikundi zilizoshindwa (risiti, taarifa) zinatumwa tena */
@@ -253,24 +329,9 @@ ownerVikundiRouter.post('/expenses/:id/paid', requirePermission('vikundi.payout'
   }).parse(req.body);
   await requireReauth(req);
   const out = await db.transaction(async (tx) => {
-    await tx.execute(sql`select 1 from vikundi_expenses where id = ${id} for update`);
-    const e = await tx.query.vikundiExpenses.findFirst({ where: eq(X.id, id) });
-    if (!e) throw notFound('Ombi');
-    if (e.status !== 'APPROVED') throw conflict(e.status === 'PAID' ? 'Tayari limelipwa' : 'Ombi hili halijaidhinishwa na viongozi wa kikundi');
-    // ulinzi wa ziada: viongozi watatu tofauti lazima wawe wameidhinisha
-    const ok = new Set(((e.decisions as { memberId: string; decision: string }[]) ?? []).filter((d) => d.decision === 'APPROVE').map((d) => d.memberId));
-    if (ok.size < VK_APPROVALS) throw conflict(`Ombi hili lina idhini ${ok.size} tu — fedha zinatolewa viongozi wote ${VK_APPROVALS} wakiidhinisha`);
-    const g = (await tx.query.vikundiGroups.findFirst({ where: eq(G.id, e.groupId) }))!;
-    const bal = await groupBalance(tx, g.id);
-    // fedha zilizopo lazima zitoshe (zilizoidhinishwa zimeshahifadhiwa — salio halisi lazima liwe ≥ kiasi)
-    // VICOBA: msaada unatoka mfuko wa jamii tu (mfuko wa mikopo ni wa hisa za wanachama)
-    const cash = bal.vicoba ? bal.vicoba.socialFund : bal.balance;
-    if (Number(cash) < Number(e.amount)) throw badRequest(`${bal.vicoba ? 'Mfuko wa jamii' : 'Salio la kikundi'} (TSh ${cash}) halitoshi kulipa ombi hili`);
-    const [u] = await tx.update(X).set({ status: 'PAID', paidAt: new Date(), paidRef: b.reference, paidMethod: b.method, paidNote: b.note ?? null, paidByUserId: req.auth!.userId })
-      .where(eq(X.id, id)).returning();
-    await audit(tx, req, { action: 'VIKUNDI_EXPENSE_PAID', entity: 'VikundiExpense', entityId: id, before: { status: e.status }, after: { amount: e.amount, method: b.method, reference: b.reference, group: g.code } });
-    await smsExpensePaid(tx, u, g);
-    return u;
+    const r = await markExpensePaid(tx, id, { method: b.method, reference: b.reference, note: b.note, userId: req.auth!.userId });
+    await audit(tx, req, { action: 'VIKUNDI_EXPENSE_PAID', entity: 'VikundiExpense', entityId: id, before: { status: r.before.status }, after: { amount: r.expense.amount, method: b.method, reference: b.reference, group: r.group.code } });
+    return r.expense;
   });
   res.json({ expense: out });
 }));

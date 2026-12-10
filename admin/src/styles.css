@@ -3123,3 +3123,5 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-loan small { display: block; }
 .vk-decide { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .vk-decide .input { max-width: 130px; }
+
+.vk-turn { margin: 4px 0; font-size: 13px; color: #92400e; }

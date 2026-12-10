@@ -220,25 +220,33 @@ test('Kiongozi anaongeza mwanachama; michango inaonekana kwa wote (simu imefichw
   assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).body.balance.collected, '15000.00');
 });
 
-test('Msaada: kiongozi anaomba, mwingine anaidhinisha kwa PIN, CoopLink inalipa kwa kumbukumbu', async () => {
-  const body = { category: 'UGONJWA', beneficiaryName: 'Rehema Juma', payoutPhone: '0712000111', amount: 6000, reason: 'Matibabu ya hospitali ya wilaya', pin: '2580' };
-  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, { ...body, pin: undefined })).status, 400, 'ombi linathibitishwa kwa PIN');
-  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, { ...body, pin: '1111' })).status, 400, 'PIN si sahihi');
+test('Msaada (Friends & Family): Katibu anaomba -> Mweka hazina -> wajumbe wote SMS -> Mwenyekiti -> CoopLink', async () => {
+  const body = { category: 'UGONJWA', beneficiaryName: 'Rehema Juma', payoutPhone: '0712000111', amount: 6000, reason: 'Matibabu ya hospitali ya wilaya', pin: '7413' };
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, { ...body, pin: undefined })).status, 400, 'ombi linathibitishwa kwa PIN');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, { ...body, pin: '1111' })).status, 400, 'PIN si sahihi');
   assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, member, body)).status, 403, 'mwanachama wa kawaida haombi');
-  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, { ...body, amount: 20000 })).status, 400, 'haizidi salio');
-  const r = await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, body);
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, { ...body, pin: '2580' })).status, 403, 'ombi linaanzishwa na Katibu');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, { ...body, amount: 20000 })).status, 400, 'haizidi salio');
+  const r = await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, body);
   assert.equal(r.status, 201, JSON.stringify(r.body));
   const id = r.body.expense.id;
-  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, chair, { ...body, amount: 10000 })).status, 400, 'maombi yanayosubiri yanahesabiwa');
-  assert.equal((await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, chair, { decision: 'APPROVE', pin: '2580' })).status, 409, 'aliyeomba ameshaidhinisha kwa PIN — hahesabiwi mara mbili');
+  await flushSms();
+  const toHz = (await db.execute<{ phone: string }>(sql`select phone from sms_logs where kind = 'VIKUNDI_EXPENSE' and reference_id = ${id} and message like '%linasubiri uamuzi wako%'`)).rows.map((x) => x.phone);
+  assert.deepEqual(toHz, [L.MWEKA_HAZINA], 'hatua ya 2: Mweka hazina anajulishwa');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, { ...body, amount: 10000 })).status, 400, 'maombi yanayosubiri yanahesabiwa');
+  assert.equal((await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, secretary, { decision: 'APPROVE', pin: '7413' })).status, 409, 'aliyeomba ameshaidhinisha kwa PIN');
+  assert.equal((await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, chair, { decision: 'APPROVE', pin: '2580' })).status, 403, 'Mwenyekiti anasubiri Mweka hazina kwanza');
   assert.equal((await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, treasurer, { decision: 'APPROVE', pin: '0000' })).status, 400, 'PIN si sahihi');
   assert.equal((await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, member, { decision: 'APPROVE', pin: '4826' })).status, 403, 'si kiongozi');
   const a = await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, treasurer, { decision: 'APPROVE', pin: '3691', note: 'Nimeona cheti cha hospitali' });
   assert.equal(a.status, 200, JSON.stringify(a.body));
-  assert.equal(a.body.expense.status, 'PENDING_APPROVAL', 'idhini 2 kati ya 3 hazitoshi');
-  assert.equal((await call('POST', `/api/v1/owner/vikundi/expenses/${id}/paid`, owner, { method: 'MOBILE_MONEY', reference: 'QK7X1ABC9', confirmPassword: 'OwnerPass2026' })).status, 409, 'haijaidhinishwa na wote watatu');
-  const a3 = await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, secretary, { decision: 'APPROVE', pin: '7413' });
-  assert.equal(a3.body.expense.status, 'APPROVED', 'viongozi watatu wameidhinisha');
+  assert.equal(a.body.expense.status, 'PENDING_APPROVAL', 'sasa liko kwa Mwenyekiti');
+  await flushSms();
+  const step = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and reference_id = ${id} and message like '%Mweka hazina ameidhinisha%Sasa linasubiri Mwenyekiti%'`)).rows[0].n;
+  assert.equal(step, 4, 'hatua ya 3: wajumbe wote wanajulishwa');
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/expenses/${id}/paid`, owner, { method: 'MOBILE_MONEY', reference: 'QK7X1ABC9', confirmPassword: 'OwnerPass2026' })).status, 409, 'Mwenyekiti bado hajaidhinisha');
+  const a3 = await call('POST', `/api/v1/vikundi/expenses/${id}/decide`, chair, { decision: 'APPROVE', pin: '2580' });
+  assert.equal(a3.body.expense.status, 'APPROVED', 'hatua ya 4: Mwenyekiti amepitisha');
   const ap = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and message like '%limeidhinishwa na viongozi%' and reference_id = ${id}`)).rows[0].n;
   assert.equal(ap, 4, 'wanachama wote hai wanajulishwa ombi likiidhinishwa');
   let g = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
@@ -256,13 +264,24 @@ test('Msaada: kiongozi anaomba, mwingine anaidhinisha kwa PIN, CoopLink inalipa 
   assert.equal(g.balance.paid, '6000.00');
   assert.equal(g.balance.balance, '9000.00');
   assert.equal(g.expenses[0].paidRef, 'QK7X1ABC9');
+  // makato ya kutuma (TeePay) yakibebwa na kikundi yanapunguza salio la kikundi
+  const [po] = (await db.execute<{ id: string }>(sql`insert into vikundi_payouts (group_id, purpose, ref_id, name, phone, amount, fee, total, fee_from, idempotency_key, status)
+    values (${groupId}, 'EXPENSE', ${id}, 'Rehema Juma', '255712000111', 6000, 500, 6500, 'GROUP', ${'t_' + RUN}, 'SUCCEEDED') returning id`)).rows;
+  const gf = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).body;
+  assert.equal(gf.balance.fees, '500.00');
+  assert.equal(gf.balance.balance, '8500.00', 'salio linapungua kwa makato');
+  assert.equal(gf.expenses.find((x: any) => x.id === id).fee, '500.00', 'wajumbe wanaona makato');
+  await db.execute(sql`delete from vikundi_payouts where id = ${po.id}`);
   // (taarifa ya kawaida: inaweza kusubiri saa za utulivu za usiku — inaangaliwa kwenye foleni ya SMS)
   const q2 = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and message like '%zimetolewa kwa Rehema Juma%' and message like '%Salio la kikundi sasa: TSh 9,000%' and length(message) <= 160`)).rows[0].n;
   assert.equal(q2, 4, 'wanachama wote hai (4) wanajulishwa');
   // kukataa
-  const r2 = await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, treasurer, { ...body, amount: 2000, category: 'DHARURA', pin: '3691' });
-  const k = await call('POST', `/api/v1/vikundi/expenses/${r2.body.expense.id}/decide`, chair, { decision: 'REJECT', pin: '2580', note: 'Hakuna ushahidi' });
-  assert.equal(k.body.expense.status, 'REJECTED');
+  const r2 = await call('POST', `/api/v1/vikundi/groups/${groupId}/expenses`, secretary, { ...body, amount: 2000, category: 'DHARURA' });
+  const k = await call('POST', `/api/v1/vikundi/expenses/${r2.body.expense.id}/decide`, treasurer, { decision: 'REJECT', pin: '3691', note: 'Hakuna ushahidi' });
+  assert.equal(k.body.expense.status, 'REJECTED', 'Mweka hazina akikataa, ombi linakufa');
+  await flushSms();
+  const rj = (await db.execute<{ n: number }>(sql`select count(distinct phone)::int as n from sms_logs where kind = 'VIKUNDI_EXPENSE' and reference_id = ${r2.body.expense.id} and message like '%Mweka hazina amekataa%'`)).rows[0].n;
+  assert.equal(rj, 4, 'wajumbe wote wanajulishwa kukataliwa');
   assert.equal((await call('POST', `/api/v1/owner/vikundi/expenses/${r2.body.expense.id}/paid`, owner, { method: 'CASH', reference: 'X12345', confirmPassword: 'OwnerPass2026' })).status, 409, 'lililokataliwa halilipwi');
 });
 

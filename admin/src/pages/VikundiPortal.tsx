@@ -161,7 +161,8 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   if (err) return <Alert>{err}</Alert>;
   if (!d) return <Loading />;
   const g = d.group, b = d.balance, mine = d.me;
-  const pendingMine = d.expenses.filter((x: Row) => x.status === 'PENDING_APPROVAL' && mine.leader && x.requestedByMemberId !== mine.memberId && !(x.decisions as Row[]).some((dd) => dd.memberId === mine.memberId));
+  const ffFlow = d.group.type !== 'VICOBA'; // Friends & Family: Katibu -> Mweka hazina -> Mwenyekiti -> CoopLink
+  const pendingMine = d.expenses.filter((x: Row) => canDecideExpense(x, mine, ffFlow));
   const st = d.myStats as { month: string; total: string; count: number };
   const now = new Date();
   const freq = g.contributionAmount ? `Kawaida ${tsh(g.contributionAmount)} ${g.contributionFrequency === 'WEEKLY' ? 'kila wiki' : g.contributionFrequency === 'MONTHLY' ? 'kila mwezi' : ''}` : ' ';
@@ -231,7 +232,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         <>
           <div className="fp-balance credit">
             <span>Jumla ya fedha za kikundi</span><strong>{tsh(b.balance)}</strong>
-            <small>Michango yote {tsh(b.collected)}{Number(b.fines) > 0 ? ` · Faini ${tsh(b.fines)}` : ''} · Msaada uliotolewa {tsh(b.paid)}{Number(b.reserved) > 0 ? ` · ${tsh(b.reserved)} zimeidhinishwa` : ''} · Wanachama {d.members.filter((x: Row) => x.status === 'ACTIVE').length}</small>
+            <small>Michango yote {tsh(b.collected)}{Number(b.fines) > 0 ? ` · Faini ${tsh(b.fines)}` : ''} · Msaada uliotolewa {tsh(b.paid)}{Number(b.fees) > 0 ? ` · Makato ya kutuma ${tsh(b.fees)}` : ''}{Number(b.reserved) > 0 ? ` · ${tsh(b.reserved)} zimeidhinishwa` : ''} · Wanachama {d.members.filter((x: Row) => x.status === 'ACTIVE').length}</small>
           </div>
           <div className="fp-kpis">
             <div><span>Mchango wangu {MONTHS[now.getMonth()]} {now.getFullYear()}</span><strong>{tsh(st.month)}</strong><small>{freq}</small></div>
@@ -245,11 +246,12 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
           {d.fineRule && <p className="fp-help">Kanuni ya kikundi: mchango wa mwezi ulipwe kufikia <b>tarehe {d.fineRule.dueDay}</b>. Atakayechelewa anatozwa faini ya <b>{tsh(d.fineRule.amount)}</b>.</p>}
           <div className="vk-actions">
             <Button onClick={() => { setPayFor(null); setPayFine(null); setPayKind('CONTRIBUTION'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Changia sasa</Button>
-            {mine.leader && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Omba msaada</Button>}
+            {mine.role === 'KATIBU' && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Ombi la kutoa pesa</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('report')}>Ripoti (PDF)</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('fines')}>Faini</Button>}
           </div>
+          <p className="fp-help">Kutoa pesa: Katibu anaanzisha ombi → Mweka hazina anakagua → wajumbe wote wanapata SMS → Mwenyekiti anapitisha → CoopLink inatuma.</p>
           {pendingMine.length > 0 && <Alert kind="warn">Maombi {pendingMine.length} ya msaada yanasubiri uamuzi wako — fungua "Matumizi".</Alert>}
         </>
       )}
@@ -262,7 +264,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)}
         onPayFor={mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && g.status === 'ACTIVE' ? (x) => pay(x.status === 'PENDING_FEE' ? 'JOIN_FEE' : v ? 'SHARES' : 'CONTRIBUTION', x) : undefined} />}
       {view === 'loans' && v && <Loans v={v} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
-      {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
+      {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} ff={ffFlow} onChange={(m) => { setOk(m); load(); }} />}
       <div className="fp-actions"><Button variant="ghost" onClick={() => setView('pin')}>Badilisha PIN</Button></div>
     </div>
   );
@@ -305,18 +307,30 @@ function Members({ rows, me, gid, onMsg, onPayFor }: { rows: Row[]; me: string; 
   );
 }
 
-function Expenses({ rows, mine, onChange }: { rows: Row[]; mine: Row; onChange: (m: string) => void }) {
+const FF_NEXT = ['MWEKA_HAZINA', 'MWENYEKITI'];
+/** Friends & Family: nani anafuata kuamua (Mweka hazina kwanza, kisha Mwenyekiti) */
+const ffNext = (x: Row) => FF_NEXT.find((r) => !(x.decisions as Row[]).some((d) => d.role === r && d.decision === 'APPROVE')) ?? null;
+function canDecideExpense(x: Row, mine: Row, ff: boolean) {
+  if (!mine.leader || x.status !== 'PENDING_APPROVAL' || x.requestedByMemberId === mine.memberId || (x.decisions as Row[]).some((d) => d.memberId === mine.memberId)) return false;
+  return !ff || ffNext(x) === mine.role;
+}
+function Expenses({ rows, mine, ff, onChange }: { rows: Row[]; mine: Row; ff: boolean; onChange: (m: string) => void }) {
   const [open, setOpen] = useState<string | null>(null);
   if (!rows.length) return <div className="card fp-card fp-empty">Bado hakuna matumizi. Fedha zote ziko salama kwenye salio la kikundi.</div>;
   return (
     <div className="fp-cards">{rows.map((x) => {
-      const canDecide = mine.leader && x.status === 'PENDING_APPROVAL' && x.requestedByMemberId !== mine.memberId && !(x.decisions as Row[]).some((d) => d.memberId === mine.memberId);
+      const canDecide = canDecideExpense(x, mine, ff);
+      const turn = ff && x.status === 'PENDING_APPROVAL' ? ffNext(x) : null;
       return (
         <div className="card fp-item" key={x.id}>
           <header><strong>{tsh(x.amount)} · {x.beneficiaryName}</strong><span className={`vk-st vk-${XST[x.status]?.[0]}`}>{XST[x.status]?.[1] ?? x.status}</span></header>
           <p>{x.reason}</p>
           <p className="muted">{x.expenseNo} · aliyeomba {x.requestedBy} · {date(x.createdAt)}{x.paidRef ? ` · kumb. ${x.paidRef}` : ''}</p>
-          {(x.decisions as Row[]).length > 0 && <p className="muted">{x.status === 'PENDING_APPROVAL' ? `Idhini ${(x.decisions as Row[]).filter((d) => d.decision === 'APPROVE').length}/3: ` : ''}{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name} (${ROLES[d.role] ?? d.role})`).join(' · ')}</p>}
+          {x.status === 'PENDING_APPROVAL' && <p className="muted">Pesa itatumwa kwa: {x.payoutName ? <b>{x.payoutName}</b> : 'jina halijathibitishwa'}{x.payoutPhone ? ` · ${x.payoutPhone.startsWith('255') ? '0' + x.payoutPhone.slice(3) : x.payoutPhone}` : ''}</p>}
+          {x.fee && <p className="muted">Makato ya kutuma {tsh(x.fee)} yamebebwa na kikundi — mlengwa amepokea {tsh(x.amount)} kamili.</p>}
+          {turn && <p className="vk-turn">Hatua: liko kwa <b>{ROLES[turn]}</b></p>}
+          {x.status === 'APPROVED' && <p className="vk-turn">Limepitishwa — CoopLink inatuma fedha</p>}
+          {(x.decisions as Row[]).length > 0 && <p className="muted">{x.status === 'PENDING_APPROVAL' && !ff ? `Idhini ${(x.decisions as Row[]).filter((d) => d.decision === 'APPROVE').length}/3: ` : ''}{(x.decisions as Row[]).map((d) => `${d.decision === 'APPROVE' ? '✓' : '✗'} ${d.name} (${ROLES[d.role] ?? d.role})`).join(' · ')}</p>}
           {canDecide && (open === x.id ? <Decide id={x.id} onDone={(m) => { setOpen(null); onChange(m); }} onCancel={() => setOpen(null)} />
             : <Button size="sm" onClick={() => setOpen(x.id)}>Amua ombi hili</Button>)}
           {x.status === 'PENDING_APPROVAL' && x.requestedByMemberId === mine.memberId &&
@@ -333,7 +347,7 @@ function Decide({ id, onDone, onCancel }: { id: string; onDone: (m: string) => v
   const go = async (decision: 'APPROVE' | 'REJECT') => {
     setBusy(true); setErr(null);
     try { const r = await vapi<{ expense: Row }>(`/expenses/${id}/decide`, { method: 'POST', body: { decision, pin, note: note || undefined } });
-      onDone(r.expense.status === 'APPROVED' ? 'Viongozi wote watatu wameidhinisha — CoopLink itatuma fedha na wanachama wote wanajulishwa kwa SMS' : r.expense.status === 'REJECTED' ? 'Ombi limekataliwa' : 'Idhini yako imehifadhiwa — inasubiri kiongozi aliyebaki'); }
+      onDone(r.expense.status === 'APPROVED' ? 'Ombi limepitishwa — CoopLink itatuma fedha na wanachama wote wanajulishwa kwa SMS' : r.expense.status === 'REJECTED' ? 'Ombi limekataliwa na wajumbe wanajulishwa' : 'Umeidhinisha — wajumbe wanajulishwa na ombi limekwenda hatua inayofuata'); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
@@ -457,13 +471,15 @@ function RequestHelp({ g, members, available, onClose, onDone }: { g: Row; membe
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
     try { await vapi(`/groups/${g.id}/expenses`, { method: 'POST', body: { ...f, beneficiaryMemberId: f.beneficiaryMemberId || undefined, amount: Number(f.amount) } });
-      onDone('Ombi limetumwa — viongozi wenzako wawili wanatakiwa kuidhinisha'); }
+      onDone(g.type === 'VICOBA' ? 'Ombi limetumwa — viongozi wenzako wawili wanatakiwa kuidhinisha' : 'Ombi limetumwa kwa Mweka hazina kukagua'); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
   return (
     <form className="card fp-card fp-login" onSubmit={submit}>
-      <h1>Omba msaada / matumizi</h1>
-      <p className="muted">Salio linalopatikana: <b>{tsh(available)}</b>. Fedha zinatolewa tu <b>viongozi wote watatu</b> (Mwenyekiti, Katibu na Mweka hazina) wakiidhinisha. Wewe unathibitisha ombi kwa PIN yako.</p>
+      <h1>{g.type === 'VICOBA' ? 'Omba msaada / matumizi' : 'Ombi la kutoa pesa'}</h1>
+      <p className="muted">Salio linalopatikana: <b>{tsh(available)}</b>. {g.type === 'VICOBA'
+        ? <>Fedha zinatolewa tu <b>viongozi wote watatu</b> (Mwenyekiti, Katibu na Mweka hazina) wakiidhinisha. Wewe unathibitisha ombi kwa PIN yako.</>
+        : <>Ukituma, ombi linakwenda kwa <b>Mweka hazina</b> kukagua, wajumbe wote wanapata SMS, kisha <b>Mwenyekiti</b> anapitisha na CoopLink inatuma fedha.</>}</p>
       <div className="field"><label htmlFor="vk-c">Aina</label><select id="vk-c" className="select" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{CATS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
       <div className="field"><label htmlFor="vk-m">Mnufaika ni mwanachama?</label><select id="vk-m" className="select" value={f.beneficiaryMemberId} onChange={(e) => pickMember(e.target.value)}>
         <option value="">— Hapana / mtu mwingine —</option>{members.filter((m) => m.status === 'ACTIVE').map((m) => <option key={m.id} value={m.id}>{m.name} ({m.memberNo})</option>)}</select></div>

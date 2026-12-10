@@ -24,6 +24,11 @@ const loc = (p: string) => '0' + p.slice(3);
 const cols = new Map<string, { id: string; ref: string; amount_minor: string; status: string; body: string }>();
 const byKey = new Map<string, string>();
 let mockServer: http.Server;
+const quotes = new Map<string, { amount: number; phone: string; name: string }>();
+const payouts = new Map<string, { ref: string; status: string; amount: number; phone: string; name: string }>();
+const payoutCalls: string[] = [];
+let payoutMode: 'succeed' | 'pending' | 'unauthorized' = 'succeed';
+const ab = { balance: 1000, mode: 'ok' as 'ok' | 'lost' | 'error500', calls: [] as { key: string; body: any }[], txns: [] as { id: string; status: string; reference: string; amount: number; recipient: string }[] };
 function startMock() {
   mockServer = http.createServer((req, res) => {
     let body = ''; req.on('data', (c) => (body += c));
@@ -44,6 +49,58 @@ function startMock() {
         const c = cols.get(decodeURIComponent(m[1]));
         if (!c) return send(404, { error: { code: 'not_found', message: 'nf' } });
         return send(200, { id: c.id, public_reference: c.ref, status: c.status, money: { amount_minor: c.amount_minor, currency: 'TZS' }, fee: { amount_minor: '5000', currency: 'TZS' }, channel: 'MPESA' });
+      }
+      // ---- kutuma pesa (disbursements) ----
+      if (req.method === 'GET' && req.url === '/v1/capabilities') return send(200, { environment: 'live', release_stage: 'owned_payouts', features: { payouts: true, disbursement_create: true } });
+      if (req.method === 'POST' && req.url === '/v1/disbursements/quote') {
+        const j = JSON.parse(body);
+        if (!/^255\d{9}$/.test(j.destination?.phone ?? '') || !j.destination?.name) return send(422, { error: { code: 'invalid_request', message: 'destination' } });
+        const id = 'q_' + crypto.randomBytes(4).toString('hex');
+        quotes.set(id, { amount: j.money.amount, phone: j.destination.phone, name: j.destination.name });
+        return send(200, { id, expires_at: new Date(Date.now() + 120e3).toISOString(), currency: 'TZS', amount_minor: String(j.money.amount), merchant_fee_minor: '100000', provider_fee_minor: '0', total_minor: String(j.money.amount + 100000) });
+      }
+      if (req.method === 'POST' && req.url === '/v1/disbursements') {
+        const j = JSON.parse(body);
+        if (payoutMode === 'unauthorized') return send(403, { error: { code: 'payout_not_authorized', message: 'Payouts not enabled' } });
+        const q = quotes.get(j.quote_id);
+        if (!q) return send(409, { error: { code: 'payout_quote_expired_or_changed', message: 'quote' } });
+        let p = payouts.get(j.idempotency_key);
+        if (!p) { p = { ref: 'PO' + crypto.randomBytes(4).toString('hex').toUpperCase(), status: payoutMode === 'pending' ? 'processing' : 'succeeded', ...q }; payouts.set(j.idempotency_key, p); payoutCalls.push(j.idempotency_key); }
+        return send(201, { id: p.ref, public_reference: p.ref, status: p.status, money: { amount_minor: q.amount, currency: 'TZS' }, fee_minor: '100000', total_minor: String(q.amount + 100000) });
+      }
+      const dm = req.url?.match(/^\/v1\/disbursements\/([^/]+)$/);
+      if (req.method === 'GET' && dm) {
+        const p = [...payouts.values()].find((x) => x.ref === decodeURIComponent(dm[1]));
+        if (!p) return send(404, { error: { code: 'not_found', message: 'nf' } });
+        return send(200, { id: p.ref, public_reference: p.ref, status: p.status, money: { amount_minor: p.amount, currency: 'TZS' } });
+      }
+      // ---- Abliner ya kuigiza (kutuma pesa) ----
+      if (req.url?.startsWith('/ab/')) {
+        const u = new URL(req.url, 'http://x');
+        const path = u.pathname.slice(3);
+        if (req.headers.authorization !== 'Bearer tsl_test_mock') return send(401, { status: 'error', code: 'unauthorized', message: 'key' });
+        if (req.method === 'GET' && path === '/balance') return send(200, { status: 'success', data: { balance: ab.balance, currency: 'TZS', balances: { TZS: ab.balance, USD: 0 } } });
+        if (req.method === 'GET' && path === '/withdrawals/preview') {
+          const amt = Number(u.searchParams.get('amount'));
+          const fee = Math.ceil(amt * 0.02);
+          return send(200, { status: 'success', data: { amount_tzs: amt, fee_tzs: fee, total_debited_tzs: amt + fee } });
+        }
+        if (req.method === 'POST' && path === '/withdrawals') {
+          const j = JSON.parse(body);
+          ab.calls.push({ key: String(req.headers['idempotency-key']), body: j });
+          if (ab.mode === 'lost') return send(502, { status: 'error', code: 'provider_error', message: 'Gateway timeout', retryable: true });
+          const t = { id: 'AB' + crypto.randomBytes(4).toString('hex').toUpperCase(), type: 'withdrawal', method: 'mobile', amount: j.amount, status: 'pending', reference: j.reference, recipient: j.recipient };
+          ab.txns.push(t);
+          if (ab.mode === 'error500') return send(500, { status: 'error', code: 'internal_error', message: 'oops', retryable: true });
+          return send(201, { status: 'success', data: t });
+        }
+        if (req.method === 'GET' && path === '/transactions') {
+          const id = u.searchParams.get('id'), key = u.searchParams.get('idempotency_key'), cr = u.searchParams.get('customer_reference');
+          // Abliner ya kuigiza inapuuza vichujio na kurudisha miamala ya karibuni (mfumo lazima uchague muamala wake hasa)
+          void id; void key; void cr;
+          return send(200, { status: 'success', data: [{ id: 'ABOTHER', type: 'withdrawal', status: 'completed', reference: 'mtu-mwingine' }, ...ab.txns.slice().reverse()] });
+        }
+        return send(404, { status: 'error', code: 'not_found', message: path });
       }
       send(404, { error: { code: 'not_found', message: String(req.url) } });
     });
@@ -115,7 +172,7 @@ before(async () => {
   const ev = (await db.execute<{ value: Record<string, boolean> }>(sql`select value from platform_settings where key = 'sms.events'`)).rows[0]?.value ?? {};
   await setSetting(db, 'sms.events', { ...ev, VIKUNDI_RECEIPT: true, VIKUNDI_EXPENSE: true } as never);
 });
-after(async () => { server.close(); mockServer.close(); for (const k of ['TEEPAY_API_KEY', 'TEEPAY_WEBHOOK_SECRET', 'TEEPAY_BASE_URL']) delete process.env[k]; await pool.end(); });
+after(async () => { server.close(); mockServer.close(); for (const k of ['TEEPAY_API_KEY', 'TEEPAY_WEBHOOK_SECRET', 'TEEPAY_BASE_URL', 'ABLINER_API_KEY', 'ABLINER_WEBHOOK_SECRET', 'ABLINER_BASE_URL']) delete process.env[k]; await pool.end(); });
 
 
 const G = (path = '') => `/api/v1/vikundi/groups/${groupId}${path}`;
@@ -249,4 +306,162 @@ test('VICOBA: mgao kwa uwiano wa hisa; viongozi 3 wanaidhinisha; mzunguko mpya; 
   const v2 = await funds(secretary);
   assert.equal(v2.me.shares, 1);
   assert.equal(v2.funds.loanFund, '2000.00');
+});
+
+async function payoutWebhook(ref: string) {
+  const raw = JSON.stringify({ id: crypto.randomUUID(), type: 'payout.completed', data: { reference: ref, status: 'succeeded' } });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = 'v1=' + crypto.createHmac('sha256', SECRET).update(`${ts}.${raw}`).digest('hex');
+  const r = await fetch(base + '/api/v1/public/teepay/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-teepay-timestamp': ts, 'x-teepay-signature': sig }, body: raw });
+  return r.status;
+}
+const waitFor = async <T>(fn: () => Promise<T | null | undefined>, ms = 4000): Promise<T> => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw new Error('muda umeisha'); await new Promise((r) => setTimeout(r, 100)); }
+};
+const payoutOf = async (refId: string) => (await db.execute<{ id: string; status: string; reference: string | null; last_error: string | null; amount: string; fee: string | null; phone: string }>(sql`
+  select id, status, reference, last_error, amount, fee, phone from vikundi_payouts where ref_id = ${refId} order by created_at desc limit 1`)).rows[0];
+
+test('Kutoa pesa kupitia TeePay: mfumo unatuma baada ya idhini; ukishindwa, Fedha wanatuma kwa kitufe; hakuna kulipa mara mbili', async () => {
+  const chk = (await call('GET', '/api/v1/owner/vikundi/payout-check?provider=TEEPAY', owner)).body;
+  assert.equal(chk.payouts, true, JSON.stringify(chk));
+  const set = await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: true, autoPayoutMax: 500000, payoutFeeFrom: 'COOPLINK', payoutProvider: 'TEEPAY', confirmPassword: 'OwnerPass2026' });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  // 1) msaada kutoka mfuko wa jamii (TSh 1,000): TeePay inakataa (akaunti haina ruhusa) -> ombi linabaki kwenye dawati
+  payoutMode = 'unauthorized';
+  const ex = await call('POST', G('/expenses'), chair, { category: 'DHARURA', beneficiaryName: 'Mwanachama Twiga', payoutPhone: loc(MEMBER), amount: 1000, reason: 'Dharura ya familia yake', pin: '2580' });
+  assert.equal(ex.status, 201, JSON.stringify(ex.body));
+  const eid = ex.body.expense.id;
+  await call('POST', `/api/v1/vikundi/expenses/${eid}/decide`, secretary, { decision: 'APPROVE', pin: '7413' });
+  const ap = await call('POST', `/api/v1/vikundi/expenses/${eid}/decide`, treasurer, { decision: 'APPROVE', pin: '3691' });
+  assert.equal(ap.body.expense.status, 'APPROVED');
+  const failed = await waitFor(async () => { const p = await payoutOf(eid); return p?.status === 'FAILED' ? p : null; });
+  assert.match(failed.last_error ?? '', /payout_not_authorized/);
+  assert.equal((await db.execute<{ status: string }>(sql`select status from vikundi_expenses where id = ${eid}`)).rows[0].status, 'APPROVED', 'halijawekwa limelipwa');
+  await flushSms();
+  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'STAFF_ALERT' and reference_id = ${failed.id}`)).rows[0].n >= 1, 'wafanyakazi wa Fedha wanajulishwa');
+  // 2) Fedha wanabonyeza "Tuma kwa TeePay" (nenosiri) -> imefanikiwa -> limelipwa kwa kumbukumbu ya TeePay
+  payoutMode = 'succeed';
+  assert.equal((await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'EXPENSE', refId: eid })).status, 403, 'nenosiri');
+  const sd = await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'EXPENSE', refId: eid, confirmPassword: 'OwnerPass2026' });
+  assert.equal(sd.status, 200, JSON.stringify(sd.body));
+  assert.equal(sd.body.payout.status, 'SUCCEEDED');
+  assert.equal(sd.body.payout.amount, '1000.00', 'CoopLink inabeba ada');
+  assert.equal(sd.body.payout.fee, '1000.00');
+  assert.equal(sd.body.payout.phone, MEMBER);
+  const e2 = (await db.execute<{ status: string; paid_ref: string }>(sql`select status, paid_ref from vikundi_expenses where id = ${eid}`)).rows[0];
+  assert.equal(e2.status, 'PAID');
+  assert.match(e2.paid_ref, /^TEEPAY PO/);
+  assert.equal((await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'EXPENSE', refId: eid, confirmPassword: 'OwnerPass2026' })).status, 409, 'haitumwi mara mbili');
+
+  // 3) mkopo juu ya kikomo cha "auto": unasubiri Fedha; TeePay inachelewa (processing); webhook inakamilisha
+  await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: true, autoPayoutMax: 1000, payoutFeeFrom: 'COOPLINK', payoutProvider: 'TEEPAY', confirmPassword: 'OwnerPass2026' });
+  const ln = await call('POST', G('/loans'), secretary, { amount: 1500, months: 1, reason: 'Dharura ndogo', pin: '7413' });
+  assert.equal(ln.status, 201, JSON.stringify(ln.body));
+  const lid = ln.body.loan.id;
+  await call('POST', `/api/v1/vikundi/loans/${lid}/decide`, chair, { decision: 'APPROVE', pin: '2580' });
+  assert.equal((await call('POST', `/api/v1/vikundi/loans/${lid}/decide`, treasurer, { decision: 'APPROVE', pin: '3691' })).body.loan.status, 'APPROVED', 'mkopaji ni kiongozi: wawili wanatosha');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal(await payoutOf(lid), undefined, 'juu ya kikomo: hakitumwi chenyewe');
+  // makato yanabebwa na kikundi: mfuko wa mikopo (2,000 − 1,500 = 500) hautoshi ada ya 1,000 -> haitumwi
+  await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: true, autoPayoutMax: 1000, payoutFeeFrom: 'GROUP', payoutProvider: 'TEEPAY', confirmPassword: 'OwnerPass2026' });
+  const grp = await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'LOAN', refId: lid, confirmPassword: 'OwnerPass2026' });
+  assert.equal(grp.body.payout.status, 'FAILED', JSON.stringify(grp.body));
+  assert.match(grp.body.payout.lastError, /Fedha za kikundi hazitoshi kulipa makato/);
+  assert.equal(payoutCalls.length, 1, 'hakuna pesa iliyotumwa');
+  await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: true, autoPayoutMax: 1000, payoutFeeFrom: 'COOPLINK', payoutProvider: 'TEEPAY', confirmPassword: 'OwnerPass2026' });
+  payoutMode = 'pending';
+  const ls = await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'LOAN', refId: lid, confirmPassword: 'OwnerPass2026' });
+  assert.equal(ls.body.payout.status, 'PENDING', JSON.stringify(ls.body));
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/loans/${lid}/disbursed`, owner, { method: 'MOBILE_MONEY', reference: 'MANUAL123', confirmPassword: 'OwnerPass2026' })).status, 409, 'kulipa kwa mkono kunazuiwa wakati mfumo unatuma');
+  const desk = (await call('GET', '/api/v1/owner/vikundi/payouts', owner)).body;
+  assert.equal(desk.loans.find((x: any) => x.id === lid).payout.status, 'PENDING', 'dawati linaonyesha hali ya TeePay');
+  const ref = ls.body.payout.reference;
+  [...payouts.values()].find((x) => x.ref === ref)!.status = 'succeeded';
+  assert.equal(await payoutWebhook(ref), 200);
+  const l2 = (await db.execute<{ status: string; disbursed_ref: string }>(sql`select status, disbursed_ref from vikundi_loans where id = ${lid}`)).rows[0];
+  assert.equal(l2.status, 'DISBURSED');
+  assert.equal(l2.disbursed_ref, `TEEPAY ${ref}`);
+  assert.equal(payoutCalls.filter((k) => k === payoutCalls[payoutCalls.length - 1]).length, 1);
+  await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: false, autoPayoutMax: 500000, payoutFeeFrom: 'COOPLINK', payoutProvider: 'TEEPAY', confirmPassword: 'OwnerPass2026' });
+});
+
+test('Kutoa pesa kupitia ABLINER (salio la michango): ukaguzi wa salio, matokeo yasiyojulikana hayarudiwi, uthibitisho wa mfanyakazi, webhook', async () => {
+  // Katibu ana mkopo; Mweka hazina ananunua hisa 5 (TSh 10,000) kupitia njia ya kawaida, kisha anaomba mkopo wa TSh 6,000
+  await payAndConfirm(treasurer, groupId, { kind: 'SHARES', shares: 5 });
+  const before = (await funds(treasurer)).funds.loanFund;
+  const ln = await call('POST', G('/loans'), treasurer, { amount: 6000, months: 1, reason: 'Mbegu za msimu', pin: '3691' });
+  assert.equal(ln.status, 201, JSON.stringify(ln.body));
+  const lid = ln.body.loan.id;
+  // Abliner inawashwa sasa (malipo ya michango hapo juu yalipita njia ya kawaida ya jaribio)
+  const AB_SECRET = 'whsec_ab_' + RUN;
+  process.env.ABLINER_API_KEY = 'tsl_test_mock';
+  process.env.ABLINER_WEBHOOK_SECRET = AB_SECRET;
+  process.env.ABLINER_BASE_URL = new URL('/ab', process.env.TEEPAY_BASE_URL!).toString();
+  const chk = (await call('GET', '/api/v1/owner/vikundi/payout-check?provider=ABLINER', owner)).body;
+  assert.equal(chk.payouts, true, JSON.stringify(chk));
+  assert.equal(chk.balance, 1000, 'salio la Abliner linaonekana kwa Owner tu');
+  const set = await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: true, autoPayoutMax: 500000, payoutFeeFrom: 'GROUP', payoutProvider: 'ABLINER', confirmPassword: 'OwnerPass2026' });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  // kikundi hakioni salio la akaunti ya Abliner
+  const portal = JSON.stringify((await call('GET', G(), treasurer)).body);
+  assert.ok(!/payout-check|"balances"/.test(portal));
+
+  // 1) salio la Abliner (1,000) halitoshi -> haitumwi, Fedha wanajulishwa
+  await call('POST', `/api/v1/vikundi/loans/${lid}/decide`, chair, { decision: 'APPROVE', pin: '2580' });
+  assert.equal((await call('POST', `/api/v1/vikundi/loans/${lid}/decide`, secretary, { decision: 'APPROVE', pin: '7413' })).body.loan.status, 'APPROVED');
+  const f1 = await waitFor(async () => { const p = await payoutOf(lid); return p?.status === 'FAILED' ? p : null; });
+  assert.match(f1.last_error ?? '', /Salio la akaunti ya Abliner halitoshi/);
+  assert.equal(ab.calls.length, 0, 'hakuna ombi la kutuma lililotumwa');
+
+  // 2) Abliner haijibu (502) -> UNKNOWN; haitumwi tena wala kulipwa kwa mkono; baada ya dakika 15 mfanyakazi anathibitisha "haikutumwa"
+  ab.balance = 1_000_000; ab.mode = 'lost';
+  const s2 = await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'LOAN', refId: lid, confirmPassword: 'OwnerPass2026' });
+  assert.equal(s2.body.payout.status, 'UNKNOWN', JSON.stringify(s2.body));
+  assert.equal(s2.body.payout.provider, 'ABLINER');
+  assert.equal(s2.body.payout.fee, '120.00', 'ada ya Abliner (2%)');
+  assert.equal(ab.calls.length, 1);
+  assert.deepEqual(ab.calls[0].body, { amount: 6000, method: 'mobile', currency: 'TZS', recipient: L.MWEKA_HAZINA, reference: ab.calls[0].key }, 'kiasi kamili, shilingi kamili, kwa namba ya mkopaji');
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/loans/${lid}/disbursed`, owner, { method: 'MOBILE_MONEY', reference: 'MAN1', confirmPassword: 'OwnerPass2026' })).status, 409, 'kulipa kwa mkono kunazuiwa');
+  assert.equal((await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'LOAN', refId: lid, confirmPassword: 'OwnerPass2026' })).status, 409, 'haitumwi mara mbili');
+  const pid = s2.body.payout.id;
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/payouts/${pid}/resolve`, owner, { outcome: 'FAILED', note: 'Hakuna muamala', confirmPassword: 'OwnerPass2026' })).status, 409, 'subiri dakika 15');
+  await db.execute(sql`update vikundi_payouts set updated_at = now() - interval '20 minutes', created_at = now() - interval '20 minutes' where id = ${pid}`);
+  const sy = await call('POST', `/api/v1/owner/vikundi/payouts/${pid}/sync`, owner);
+  assert.equal(sy.body.payout.status, 'UNKNOWN', 'muamala wa mtu mwingine haukuchukuliwa');
+  assert.match(sy.body.payout.lastError, /Haijapatikana Abliner/);
+  assert.equal(ab.calls.length, 1, 'HAIRUDIWI kiotomatiki');
+  await flushSms();
+  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'STAFF_ALERT' and reference_id = ${pid}`)).rows[0].n >= 1);
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/payouts/${pid}/resolve`, owner, { outcome: 'FAILED', note: 'Hakuna muamala' })).status, 403, 'nenosiri');
+  const rs = await call('POST', `/api/v1/owner/vikundi/payouts/${pid}/resolve`, owner, { outcome: 'FAILED', note: 'Hakuna muamala kwenye dashboard', confirmPassword: 'OwnerPass2026' });
+  assert.equal(rs.status, 200, JSON.stringify(rs.body));
+  assert.equal(rs.body.payout.status, 'FAILED');
+  assert.equal((await db.execute<{ status: string }>(sql`select status from vikundi_loans where id = ${lid}`)).rows[0].status, 'APPROVED', 'mkopo umerudi dawatini');
+
+  // 3) Abliner inapokea lakini inajibu 500 -> UNKNOWN; ukaguzi unaupata muamala wake (si wa mtu mwingine); webhook inakamilisha
+  ab.mode = 'error500';
+  const s3 = await call('POST', '/api/v1/owner/vikundi/payouts/send', owner, { purpose: 'LOAN', refId: lid, confirmPassword: 'OwnerPass2026' });
+  assert.equal(s3.body.payout.status, 'UNKNOWN', JSON.stringify(s3.body));
+  const p3 = await call('POST', `/api/v1/owner/vikundi/payouts/${s3.body.payout.id}/sync`, owner);
+  assert.equal(p3.body.payout.status, 'PENDING');
+  const t = ab.txns[ab.txns.length - 1];
+  assert.equal(p3.body.payout.reference, t.id);
+  t.status = 'completed';
+  const raw = JSON.stringify({ id: 'evt_' + crypto.randomUUID(), event: 'withdrawal.completed', data: { id: t.id, type: 'withdrawal', status: 'completed', reference: t.reference } });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const bad = await fetch(base + '/api/v1/public/abliner/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-webhook-timestamp': ts, 'x-webhook-signature': 'deadbeef' }, body: raw });
+  assert.equal(bad.status, 401, 'saini lazima');
+  const wh = await fetch(base + '/api/v1/public/abliner/webhook', { method: 'POST', headers: { 'content-type': 'application/json', 'x-webhook-timestamp': ts,
+    'x-webhook-signature': crypto.createHmac('sha256', AB_SECRET).update(`${ts}.${raw}`).digest('hex') }, body: raw });
+  assert.equal(wh.status, 200);
+  const l = (await db.execute<{ status: string; disbursed_ref: string }>(sql`select status, disbursed_ref from vikundi_loans where id = ${lid}`)).rows[0];
+  assert.equal(l.status, 'DISBURSED');
+  assert.equal(l.disbursed_ref, `ABLINER ${t.id}`);
+  assert.equal(ab.calls.length, 2, 'jumla ya maombi 2 tu (moja lililopotea + moja lililofika)');
+  // makato (TSh 120) yamebebwa na mfuko wa mikopo wa kikundi
+  const after = (await funds(treasurer)).funds.loanFund;
+  assert.equal(after, (Number(before) - 6000 - 120).toFixed(2));
+  await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: false, autoPayoutMax: 500000, payoutFeeFrom: 'GROUP', payoutProvider: 'ABLINER', confirmPassword: 'OwnerPass2026' });
+  for (const k of ['ABLINER_API_KEY', 'ABLINER_WEBHOOK_SECRET', 'ABLINER_BASE_URL']) delete process.env[k];
 });
