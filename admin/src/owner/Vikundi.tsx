@@ -142,11 +142,19 @@ function CreateGroup({ joinFee, onClose, onDone }: { joinFee: number; onClose: (
   );
 }
 
+/** Msimbo wa 2FA kwa wanaotumia 2FA (seva inauhitaji pamoja na nenosiri) */
+function TwoFa({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { user } = useAuth();
+  if (!user?.totpEnabled) return null;
+  return <TextField label="Msimbo wa 2FA" inputMode="numeric" maxLength={6} value={value} onChange={(v) => onChange(v.replace(/\D/g, ''))} />;
+}
+
 /** Mipangilio ya vikundi: ada ya usajili na utumaji wa pesa (Abliner au TeePay) */
 function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => void; onDone: () => void }) {
   const cfg = useFetch<Row>('/owner/vikundi/settings');
   const [f, setF] = useState<{ joinFee: string; autoPayout: boolean; autoPayoutMax: string; payoutFeeFrom: string; groupDailyMax: string; payoutProvider: string } | null>(null);
   const [pw, setPw] = useState('');
+  const [code, setCode] = useState('');
   const act = useAction();
   const v = f ?? (cfg.data ? { joinFee: String(cfg.data.joinFee ?? value), autoPayout: !!cfg.data.autoPayout, autoPayoutMax: String(cfg.data.autoPayoutMax ?? 500000), payoutFeeFrom: cfg.data.payoutFeeFrom === 'COOPLINK' ? 'COOPLINK' : 'GROUP', groupDailyMax: String(cfg.data.groupDailyMax ?? 1000000), payoutProvider: cfg.data.payoutProvider === 'TEEPAY' ? 'TEEPAY' : 'ABLINER' } : null);
   const chk = useFetch<{ configured: boolean; payouts: boolean; message: string; environment?: string; balance?: number }>(v ? `/owner/vikundi/payout-check?provider=${v.payoutProvider}` : null);
@@ -155,7 +163,7 @@ function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => vo
   return (
     <Modal open title="Mipangilio ya vikundi" onClose={onClose}
       footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!pw} onClick={async () => {
-        if (await act.run(() => api('/owner/vikundi/settings', { method: 'PUT', body: { joinFee: Number(v.joinFee), autoPayout: v.autoPayout, autoPayoutMax: Number(v.autoPayoutMax), payoutFeeFrom: v.payoutFeeFrom, groupDailyMax: Number(v.groupDailyMax), payoutProvider: v.payoutProvider, confirmPassword: pw } }))) onDone();
+        if (await act.run(() => api('/owner/vikundi/settings', { method: 'PUT', body: { joinFee: Number(v.joinFee), autoPayout: v.autoPayout, autoPayoutMax: Number(v.autoPayoutMax), payoutFeeFrom: v.payoutFeeFrom, groupDailyMax: Number(v.groupDailyMax), payoutProvider: v.payoutProvider, confirmPassword: pw, confirmCode: code || undefined } }))) onDone();
       }}>Hifadhi</Button></>}>
       <Alert>{act.error}</Alert>
       <TextField label="Ada ya usajili (TSh) — mara moja kwa kila mwanachama" type="number" min={500} value={v.joinFee} onChange={(x) => set({ joinFee: x })} />
@@ -174,7 +182,8 @@ function FeeModal({ value, onClose, onDone }: { value: number; onClose: () => vo
         options={[{ value: 'GROUP', label: 'Kikundi husika — yanatoka kwenye fedha za kikundi' }, { value: 'COOPLINK', label: 'CoopLink' }]} />
       <p className="muted" style={{ fontSize: 13 }}>Kwa hali zote mbili mlengwa anapokea kiasi kamili kilichoidhinishwa. Fedha za kikundi zisipotosha kiasi + makato, pesa haitumwi.</p>
       <p className="muted" style={{ fontSize: 13 }}>Kabla ya kutuma, mfumo unahakiki: utaratibu wa idhini umefuatwa, kiasi ni kile kilichoidhinishwa tu, fedha za kikundi zinatosha kiasi + makato, na salio la akaunti linatosha.{v.payoutProvider === 'ABLINER' ? ' Abliner inatuma shilingi kamili, kuanzia TSh 5,000 — chini ya hapo lipa kwa mkono.' : ''}</p>
-      <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+      <TextField label="Nenosiri unalotumia kuingia (si PIN)" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+      <TwoFa value={code} onChange={setCode} />
     </Modal>
   );
 }
@@ -280,7 +289,7 @@ const PO_ST: Record<string, [string, string]> = { QUOTING: ['PENDING', 'Inaandal
 
 /** Malipo ambayo mtoa huduma hajathibitisha kwa dakika 15+: mfanyakazi anakagua dashboard ya Abliner/TeePay na kuthibitisha */
 function ResolveModal({ x, onClose, onDone }: { x: { payout: Row; to: string }; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ outcome: '', reference: '', note: '', confirmPassword: '' });
+  const [f, setF] = useState({ outcome: '', reference: '', note: '', confirmPassword: '', confirmCode: '' });
   const act = useAction();
   const prov = x.payout.provider === 'TEEPAY' ? 'TeePay' : 'Abliner';
   return (
@@ -296,6 +305,7 @@ function ResolveModal({ x, onClose, onDone }: { x: { payout: Row; to: string }; 
       {f.outcome === 'SUCCEEDED' && <TextField label={`Kumbukumbu ya muamala (${prov})`} value={f.reference} onChange={(v) => setF({ ...f, reference: v })} />}
       <TextField label="Ulichoona (maelezo mafupi)" value={f.note} onChange={(v) => setF({ ...f, note: v })} />
       <TextField label="Nenosiri lako" type="password" value={f.confirmPassword} onChange={(v) => setF({ ...f, confirmPassword: v })} autoComplete="current-password" />
+      <TwoFa value={f.confirmCode} onChange={(v) => setF({ ...f, confirmCode: v })} />
     </Modal>
   );
 }
@@ -303,12 +313,13 @@ function ResolveModal({ x, onClose, onDone }: { x: { payout: Row; to: string }; 
 /** Tuma kupitia akaunti iliyochaguliwa (Abliner / TeePay) sasa (nenosiri) — matokeo yanaonekana papo hapo */
 function TeePaySend({ x, label, onClose, onDone }: { x: { purpose: string; refId: string; lineMemberId?: string; to: string; amount: string }; label: string; onClose: () => void; onDone: () => void }) {
   const [pw, setPw] = useState('');
+  const [code, setCode] = useState('');
   const [res, setRes] = useState<Row | null>(null);
   const act = useAction();
   return (
     <Modal open title={`Tuma kwa ${label}`} onClose={res ? onDone : onClose}
       footer={res ? <Button onClick={onDone}>Sawa</Button> : <><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!pw} onClick={async () => {
-        const r = await act.run(() => api<Row>('/owner/vikundi/payouts/send', { method: 'POST', body: { purpose: x.purpose, refId: x.refId, lineMemberId: x.lineMemberId, confirmPassword: pw } }));
+        const r = await act.run(() => api<Row>('/owner/vikundi/payouts/send', { method: 'POST', body: { purpose: x.purpose, refId: x.refId, lineMemberId: x.lineMemberId, confirmPassword: pw, confirmCode: code || undefined } }));
         if (r) setRes(r.payout ?? r);
       }}>Tuma {money(x.amount)}</Button></>}>
       <Alert>{act.error}</Alert>
@@ -319,6 +330,7 @@ function TeePaySend({ x, label, onClose, onDone }: { x: { purpose: string; refId
       : <>
         <p>Mfumo utatuma <strong>{money(x.amount)}</strong> kwa <strong>{x.to}</strong> kutoka salio la {label}. Makato ya kutuma yanakaguliwa kwanza; itawekwa "Imelipwa" TU {label} ikithibitisha.</p>
         <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+        <TwoFa value={code} onChange={setCode} />
       </>}
     </Modal>
   );
@@ -326,7 +338,7 @@ function TeePaySend({ x, label, onClose, onDone }: { x: { purpose: string; refId
 
 /** VICOBA: CoopLink imetuma mkopo / mgao — kumbukumbu halisi ya muamala na nenosiri */
 function SendModal({ x, onClose, onDone }: { x: { title: string; to: string; amount: string; path: string; note: string }; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ method: 'MOBILE_MONEY', reference: '', confirmPassword: '' });
+  const [f, setF] = useState({ method: 'MOBILE_MONEY', reference: '', confirmPassword: '', confirmCode: '' });
   const act = useAction();
   return (
     <Modal open title={x.title} onClose={onClose}
@@ -337,12 +349,13 @@ function SendModal({ x, onClose, onDone }: { x: { title: string; to: string; amo
       <SelectField label="Njia" value={f.method} onChange={(v) => setF({ ...f, method: v })} options={[{ value: 'MOBILE_MONEY', label: 'Simu (M-Pesa, Airtel Money, Mixx, HaloPesa)' }, { value: 'BANK', label: 'Benki' }, { value: 'CASH', label: 'Taslimu' }]} />
       <TextField label="Kumbukumbu ya muamala *" value={f.reference} onChange={(v) => setF({ ...f, reference: v })} placeholder="mf. namba ya muamala wa M-Pesa" />
       <TextField label="Nenosiri lako" type="password" value={f.confirmPassword} onChange={(v) => setF({ ...f, confirmPassword: v })} autoComplete="current-password" />
+      <TwoFa value={f.confirmCode} onChange={(v) => setF({ ...f, confirmCode: v })} />
     </Modal>
   );
 }
 
 function PaidModal({ x, onClose, onDone }: { x: Row; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ method: 'MOBILE_MONEY', reference: '', note: '', confirmPassword: '' });
+  const [f, setF] = useState({ method: 'MOBILE_MONEY', reference: '', note: '', confirmPassword: '', confirmCode: '' });
   const act = useAction();
   return (
     <Modal open title={`Tuma msaada · ${x.expense_no}`} onClose={onClose}
@@ -354,6 +367,7 @@ function PaidModal({ x, onClose, onDone }: { x: Row; onClose: () => void; onDone
       <TextField label="Kumbukumbu ya muamala *" value={f.reference} onChange={(v) => setF({ ...f, reference: v })} placeholder="mf. namba ya muamala wa M-Pesa" />
       <TextField label="Maelezo (si lazima)" value={f.note} onChange={(v) => setF({ ...f, note: v })} />
       <TextField label="Nenosiri lako" type="password" value={f.confirmPassword} onChange={(v) => setF({ ...f, confirmPassword: v })} autoComplete="current-password" />
+      <TwoFa value={f.confirmCode} onChange={(v) => setF({ ...f, confirmCode: v })} />
     </Modal>
   );
 }
