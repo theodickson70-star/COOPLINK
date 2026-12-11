@@ -473,15 +473,20 @@ test('Faini: Mwenyekiti anaweka kanuni, anawatoza waliochelewa, anafuta; mwanach
 
 test('v2.18 Namba ya kikundi: taarifa za umma (bila fedha), ombi la kujiunga, viongozi wanaidhinisha', async () => {
   const g = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
-  assert.match(g.group.accountNo, /^7\d{3} \d{4} \d{2}$/);
+  assert.match(g.group.accountNo, /^1148\d{3}$/, 'akaunti namba rahisi: 1148001, 1148002, ...');
+  assert.equal(Number(g.group.accountNo) - 1148000, Number(g.group.code.replace(/\D/g, '')));
   const acc = g.group.accountNo.replace(/\s/g, '');
   const pub = await call('GET', `/api/v1/vikundi/public/groups/${acc}`);
   assert.equal(pub.status, 200, JSON.stringify(pub.body));
   assert.equal(pub.body.group.name, g.group.name);
   assert.ok(pub.body.group.members.active >= 3);
   assert.ok(!/balance|collected|phone/i.test(JSON.stringify(pub.body)), 'hakuna fedha wala simu kwa umma');
-  const wrong = acc.slice(0, 9) + String((Number(acc[9]) + 1) % 10);
-  assert.equal((await call('GET', `/api/v1/vikundi/public/groups/${wrong}`)).status, 400, 'tarakimu ya ukaguzi');
+  assert.equal((await call('GET', `/api/v1/vikundi/public/groups/1148000`)).status, 400, 'namba si sahihi');
+  assert.equal((await call('GET', `/api/v1/vikundi/public/groups/1148999`)).status, 404, 'hakuna kikundi');
+  // jina linatokea lenyewe (huduma ya majina imezimwa kwenye majaribio -> mwombaji anaandika)
+  const nm = await call('GET', `/api/v1/vikundi/public/groups/${acc}/name?phone=0712345678`);
+  assert.equal(nm.status, 200, JSON.stringify(nm.body));
+  assert.ok(['DISABLED', 'UNAVAILABLE', 'FOUND'].includes(nm.body.status));
 
   const newPh = ph();
   assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(newPh), name: 'Rehema' })).status, 400, 'jina kamili');
@@ -490,10 +495,14 @@ test('v2.18 Namba ya kikundi: taarifa za umma (bila fedha), ombi la kujiunga, vi
   assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(newPh), name: 'Rehema Juma' })).status, 200, 'ombi moja tu');
   assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(L.KATIBU), name: 'Neema Ali' })).status, 409, 'tayari ni mwanachama');
   await flushSms();
-  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_JOIN_REQUEST'`)).rows[0].n >= 2, 'viongozi wanajulishwa');
+  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_JOIN_REQUEST'`)).rows[0].n >= 1, 'Mwenyekiti anajulishwa');
 
-  const reqs = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body.joinRequests;
+  const gc = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
+  const reqs = gc.joinRequests;
   assert.equal(reqs.length, 1);
+  assert.equal(gc.canApproveJoin, true);
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}`, treasurer)).body.canApproveJoin, false, 'Mwenyekiti tu anapitisha');
+  assert.equal((await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, treasurer, { decision: 'APPROVE', pin: '3691' })).status, 403, 'Mweka hazina hawezi kupitisha');
   assert.equal((await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, chair, { decision: 'APPROVE', pin: '1111' })).status, 400, 'PIN');
   const ok = await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, chair, { decision: 'APPROVE', pin: '2580' });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
@@ -546,4 +555,61 @@ test('v2.18 Taarifa (statement) ya kikundi inalingana na salio; taarifa za kina 
   assert.ok(det.body.payments.length > 0);
   assert.ok(det.body.totals.kinds.JOIN_FEE);
   assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/members/${meM.memberId}`, member)).status, 200, 'mwenyewe');
+});
+
+
+test('v2.19 Faini za moja kwa moja zinajiongeza kwenye mchango; Mwenyekiti pekee anaondoa mjumbe kwa kutolipa ada', async () => {
+  // kanuni ya faini iliwekwa zamani; wajumbe walikuwa hai tangu zamani -> waliochelewa mwezi uliopita wanatozwa faini wenyewe
+  await db.execute(sql`update vikundi_groups set fine_set_at = now() - interval '100 days' where id = ${groupId}`);
+  await db.execute(sql`update vikundi_members set joined_at = now() - interval '100 days' where group_id = ${groupId} and status = 'ACTIVE'`);
+  const g0 = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body; // inahakiki faini za moja kwa moja
+  const auto = (await db.execute<{ id: string; member_id: string; amount: string }>(sql`select id, member_id, amount::text from vikundi_fines
+    where group_id = ${groupId} and status = 'UNPAID' and reason like 'Faini ya moja kwa moja%'`)).rows;
+  assert.ok(auto.length >= 1, 'faini ya moja kwa moja imewekwa');
+  await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair);
+  assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from vikundi_fines where group_id = ${groupId} and reason like 'Faini ya moja kwa moja%'`)).rows[0].n, auto.length, 'hairudiwi');
+  await flushSms();
+  const fsms = (await db.execute<{ message: string }>(sql`select message from sms_logs where kind = 'VIKUNDI_FINE' and reference_id = ${auto[0].id}`)).rows[0];
+  assert.match(fsms.message, /Itaongezwa kwenye mchango wako ujao/);
+  const target = g0.members.find((x: any) => x.id === auto[0].member_id);
+  const fineSum = auto.filter((f) => f.member_id === target.id).reduce((t, f) => t + Number(f.amount), 0);
+  assert.ok(fineSum > 0);
+
+  // Mweka hazina hawezi kuondoa; sababu lazima iwe kutolipa ada
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${target.id}/leave`, treasurer, { reason: 'MONTHLY', pin: '3691' })).status, 403, 'Mwenyekiti pekee');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${target.id}/leave`, chair, { reason: 'Hapendwi', pin: '2580' })).status, 400, 'sababu ni kutolipa ada tu');
+  if (target.role === 'MWANACHAMA') assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${target.id}/leave`, chair, { reason: 'JOIN_FEE', pin: '2580' })).status, 400, 'ameshalipa ada ya usajili');
+
+  // Mwenyekiti anamlipia mchango: faini zinajiongeza moja kwa moja
+  const before = g0.balance;
+  const memBefore = Number(target.total);
+  const cp = await payAndConfirm(chair, groupId, { kind: 'CONTRIBUTION', amount: 10000, forMemberId: target.id });
+  assert.equal(Number(cp.amount), 10000 + fineSum, 'jumla = mchango + faini');
+  const g1 = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
+  assert.equal(Number(g1.balance.balance) - Number(before.balance), 10000 + fineSum);
+  assert.equal(Number(g1.balance.fines) - Number(before.fines), fineSum, 'faini zinahesabiwa kama faini');
+  assert.equal(Number(g1.balance.collected) - Number(before.collected), 10000, 'michango ni mchango tu');
+  assert.equal(Number(g1.members.find((x: any) => x.id === target.id).total) - memBefore, 10000);
+  assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from vikundi_fines where member_id = ${target.id} and status = 'UNPAID'`)).rows[0].n, 0, 'faini zimelipwa pamoja na mchango');
+  const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+  const yearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const stt = (await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}`, chair)).body;
+  assert.equal(stt.closing, g1.balance.balance, 'taarifa bado inalingana na salio');
+  assert.ok(stt.lines.some((l: any) => l.type === 'FINE' && l.detail === 'pamoja na mchango'));
+  await flushSms();
+  const rc = (await db.execute<{ message: string }>(sql`select message from sms_logs where kind = 'VIKUNDI_RECEIPT' and reference_id = ${cp.id}`)).rows[0];
+  assert.match(rc.message, /mchango TSh 10,000 na faini TSh [\d,]+ umelipwa/);
+  assert.ok(rc.message.length <= 160);
+
+  // mjumbe ambaye hajalipa ada ya usajili anaondolewa na Mwenyekiti (PIN), anajulishwa kwa SMS; kumbukumbu zinabaki
+  const pend = g1.members.find((x: any) => x.status === 'PENDING_FEE' && x.role === 'MWANACHAMA');
+  assert.ok(pend, 'kuna mjumbe asiyelipa ada');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${pend.id}/leave`, chair, { reason: 'MONTHLY', pin: '2580' })).status, 400, 'sababu sahihi ni ada ya usajili');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${pend.id}/leave`, chair, { reason: 'JOIN_FEE', pin: '1111' })).status, 400, 'PIN');
+  const rm = await call('POST', `/api/v1/vikundi/groups/${groupId}/members/${pend.id}/leave`, chair, { reason: 'JOIN_FEE', pin: '2580' });
+  assert.equal(rm.status, 200, JSON.stringify(rm.body));
+  assert.match(rm.body.message, /kutolipa ada ya usajili/);
+  assert.equal((await db.execute<{ status: string }>(sql`select status from vikundi_members where id = ${pend.id}`)).rows[0].status, 'LEFT');
+  await flushSms();
+  assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_MEMBER_REMOVED' and reference_id = ${pend.id}`)).rows[0].n, 1);
 });

@@ -21,7 +21,7 @@ const TYPES: Record<string, string> = { FRIENDS_FAMILY: 'Friends & Family', VICO
 const KIND: Record<string, string> = { JOIN_FEE: 'Ada ya usajili', CONTRIBUTION: 'Mchango', FINE: 'Faini', SHARES: 'Hisa', SOCIAL: 'Mfuko wa jamii', LOAN_REPAY: 'Rejesho la mkopo' };
 const LOAN_ST: Record<string, [string, string]> = { PENDING_APPROVAL: ['PENDING', 'Inasubiri idhini'], APPROVED: ['PENDING', 'Imeidhinishwa — tuma'], DISBURSED: ['ACTIVE', 'Imetolewa'],
   REPAID: ['ACTIVE', 'Imelipwa yote'], REJECTED: ['REJECTED', 'Imekataliwa'], CANCELLED: ['REJECTED', 'Imeghairiwa'] };
-const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mwanachama' };
+const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mjumbe' };
 const MST: Record<string, [string, string]> = { ACTIVE: ['ACTIVE', 'Hai'], PENDING_FEE: ['PENDING', 'Hajalipa ada'], LEFT: ['DRAFT', 'Ametoka'] };
 const XST: Record<string, [string, string]> = {
   PENDING_APPROVAL: ['PENDING', 'Inasubiri viongozi'], APPROVED: ['APPROVED', 'Imeidhinishwa — tuma fedha'], PAID: ['PAID', 'Imelipwa'],

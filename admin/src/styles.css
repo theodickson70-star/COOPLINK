@@ -3150,3 +3150,11 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-stmt td:nth-child(2) { white-space: normal; }
 .vk-open td { font-style: italic; color: #5b6b62; }
 @media print { .vk-stmt { font-size: 10px; } .vk-stmt td, .vk-stmt th { white-space: normal; } }
+
+/* v2.19: cheo cha kila mjumbe, kuondoa mjumbe, faini kwenye mchango */
+.vk-role { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: middle; background: #eef2ee; color: #405247; }
+.vk-role.r-MWENYEKITI { background: #1f6f43; color: #fff; }
+.vk-role.r-KATIBU { background: #dbeafe; color: #1e3a8a; }
+.vk-role.r-MWEKA_HAZINA { background: #fef3c7; color: #92400e; }
+.vk-remove { display: grid; gap: 8px; border-color: #f3c6c6; }
+.vk-fine-add strong { color: #92400e; }

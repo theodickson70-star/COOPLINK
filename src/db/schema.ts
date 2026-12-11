@@ -2001,6 +2001,9 @@ export const vikundiPayments = pgTable('vikundi_payments', {
   shares: integer(),                  // kind = SHARES: idadi ya hisa
   loanId: uuid(),                     // kind = LOAN_REPAY: mkopo unaorejeshwa
   cycleNo: integer(),                 // VICOBA: mzunguko ambao malipo yalifanyika
+  /** v2.19: kind = CONTRIBUTION — sehemu ya kiasi iliyolipa faini ambazo hazikuwa zimelipwa (zinajiongeza moja kwa moja) */
+  finesAmount: money(),
+  fineIds: jsonb().$type<string[]>(),
   createdAt: createdAt(),
 }, (t) => [index().on(t.groupId, t.status), index().on(t.memberId)]);
 

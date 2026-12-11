@@ -31,14 +31,14 @@ ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, r
     select g.id, g.code, g.name, g.type, g.status, g.region, g.district, g.join_fee as "joinFee", g.created_at as "createdAt",
       (select count(*) from vikundi_members m where m.group_id = g.id and m.status = 'ACTIVE')::int as "active",
       (select count(*) from vikundi_members m where m.group_id = g.id and m.status = 'PENDING_FEE')::int as "pendingFee",
-      coalesce((select sum(amount) from vikundi_payments v where v.group_id = g.id and v.kind in ('CONTRIBUTION', 'SHARES', 'SOCIAL') and v.status = 'SUCCEEDED'), 0)::text as "collected",
+      coalesce((select sum(amount - coalesce(fines_amount, 0)) from vikundi_payments v where v.group_id = g.id and v.kind in ('CONTRIBUTION', 'SHARES', 'SOCIAL') and v.status = 'SUCCEEDED'), 0)::text as "collected",
       (select count(*) from vikundi_loans l where l.group_id = g.id and l.status = 'APPROVED')::int as "loansToSend",
       coalesce((select sum(amount) from vikundi_expenses x where x.group_id = g.id and x.status = 'PAID'), 0)::text as "paidOut",
       (select count(*) from vikundi_expenses x where x.group_id = g.id and x.status = 'APPROVED')::int as "toPay"
     from vikundi_groups g order by g.created_at desc`)).rows;
   const [t] = (await db.execute<Record<string, string | number>>(sql`
     select coalesce(sum(amount) filter (where kind = 'JOIN_FEE'), 0)::text as "joinFees",
-      coalesce(sum(amount) filter (where kind in ('CONTRIBUTION', 'SHARES', 'SOCIAL')), 0)::text as "contributions",
+      coalesce(sum(amount - coalesce(fines_amount, 0)) filter (where kind in ('CONTRIBUTION', 'SHARES', 'SOCIAL')), 0)::text as "contributions",
       count(*) filter (where kind = 'JOIN_FEE')::int as "joinCount"
     from vikundi_payments where status = 'SUCCEEDED'`)).rows;
   // dawati la malipo: msaada ulioidhinishwa + mikopo ya VICOBA ya kutuma + mgao ambao haujalipwa

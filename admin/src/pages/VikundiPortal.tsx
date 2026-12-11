@@ -34,7 +34,7 @@ async function vapi<T>(path: string, opts: { method?: string; body?: unknown } =
 
 type Row = Record<string, any>;
 interface Me { person: { name: string; phone: string; mustChange: boolean }; groups: Row[]; types: Record<string, string>; roles: Record<string, string> }
-const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mwanachama' };
+const ROLES: Record<string, string> = { MWENYEKITI: 'Mwenyekiti', KATIBU: 'Katibu', MWEKA_HAZINA: 'Mweka hazina', MWANACHAMA: 'Mjumbe' };
 const XST: Record<string, [string, string]> = {
   PENDING_APPROVAL: ['wait', 'Inasubiri viongozi'], APPROVED: ['ok', 'Imeidhinishwa · CoopLink inatuma'], PAID: ['paid', 'Imetolewa'],
   REJECTED: ['bad', 'Imekataliwa'], CANCELLED: ['muted', 'Imeondolewa'],
@@ -180,13 +180,14 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
   if (view === 'pin') return <ChangePin onDone={() => done('PIN imebadilishwa')} onCancel={() => setView('home')} />;
   if (view === 'loanReq' && v) return <LoanRequest g={g} v={v} phone={me.person.phone} onClose={() => setView('home')} onDone={done} />;
   if (view === 'shareout' && v) return <ShareoutPanel g={g} v={v} mine={mine} onClose={() => { setView('home'); load(); }} onDone={done} />;
-  if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} forMember={payFor} fine={payFine} vicoba={v} onClose={() => { setPayFor(null); setPayFine(null); setView('home'); }} onDone={(m) => { setPayFor(null); setPayFine(null); done(m); }} />;
+  if (view === 'pay') return <PayFlow g={g} kind={payKind} phone={me.person.phone} forMember={payFor} fine={payFine} fines={payFor ? undefined : d.myFines} vicoba={v} onClose={() => { setPayFor(null); setPayFine(null); setView('home'); }} onDone={(m) => { setPayFor(null); setPayFine(null); done(m); }} />;
   if (view === 'fines') return <FinesPanel g={g} onClose={() => { setView('home'); load(); }}
     onPay={(f, member) => { setPayFine(f); setPayFor(member); setPayKind('FINE'); setView('pay'); }} />;
   if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
   if (view === 'report') return <Report gid={g.id} onClose={() => setView('home')} />;
   if (view === 'statement') return <Statement g={g} mine={mine} members={d.members} memberId={stmtMember} onClose={() => { setStmtMember(null); setView('home'); }} />;
-  if (view === 'member' && memberId) return <MemberDetail gid={g.id} id={memberId} vicoba={!!v} onClose={() => setView('members')} onStatement={(id) => { setStmtMember(id); setView('statement'); }} />;
+  if (view === 'member' && memberId) return <MemberDetail gid={g.id} id={memberId} vicoba={!!v} chair={mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE'}
+    onRemoved={(msg) => { setOk(msg); setView('members'); load(); }} onClose={() => setView('members')} onStatement={(id) => { setStmtMember(id); setView('statement'); }} />;
   if (view === 'request') return <RequestHelp g={g} members={d.members} available={b.available} onClose={() => setView('home')} onDone={done} />;
   return (
     <div className="fp-home">
@@ -195,10 +196,10 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         <small>{g.code} · {ROLES[mine.role]}</small>
         <h1>{g.name}</h1>
         <p className="muted">{me.person.name} · {mine.memberNo}</p>
-        <AccountNo no={g.accountNo} leader={mine.leader} />
+        <AccountNo no={g.accountNo} code={g.code} leader={mine.leader} />
       </section>
       <Alert kind="ok">{ok}</Alert>
-      {mine.leader && (d.joinRequests as Row[]).length > 0 && <JoinRequests rows={d.joinRequests} onDone={(m) => { setOk(m); load(); }} />}
+      {mine.leader && (d.joinRequests as Row[]).length > 0 && <JoinRequests rows={d.joinRequests} canDecide={!!d.canApproveJoin} onDone={(m) => { setOk(m); load(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa kwa muda na CoopLink. Michango mipya haipokelewi.</Alert>}
       {mine.status === 'PENDING_FEE' ? (
         <div className="card fp-card vk-fee">
@@ -250,6 +251,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
           </div>
           {(d.myFines as Row[]).length > 0 && <div className="card fp-card vk-fine">
             <strong>Una faini {(d.myFines as Row[]).length > 1 ? `${(d.myFines as Row[]).length} ` : ''}ambayo haijalipwa</strong>
+            <small className="muted">Itaongezwa moja kwa moja kwenye mchango wako ujao — au ilipe sasa peke yake.</small>
             {(d.myFines as Row[]).map((f) => <div key={f.id} className="vk-fine-row"><span>Kuchelewa mchango wa {f.label}{f.reason ? ` · ${f.reason}` : ''}</span><b>{tsh(f.amount)}</b>
               <Button size="sm" onClick={() => { setPayFor(null); setPayFine(f); setPayKind('FINE'); setView('pay'); }} disabled={g.status !== 'ACTIVE'}>Lipa faini</Button></div>)}
           </div>}
@@ -338,7 +340,7 @@ function Members({ rows: all, me, gid, onMsg, onPayFor, onOpen, vicoba }: { rows
     {rows.length === 0 && <div className="card fp-card fp-empty">Hakuna mwanachama anayelingana na utafutaji.</div>}
     <div className="card fp-list">{rows.map((m, i) => (
       <div className="fp-led vk-mem" key={m.id}>
-        <div><strong><span className="vk-num">{i + 1}.</span> {onOpen && (gid || m.id === me) ? <button type="button" className="vk-name" onClick={() => onOpen(m)}>{m.name}</button> : m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
+        <div><strong><span className="vk-num">{i + 1}.</span> {onOpen && (gid || m.id === me) ? <button type="button" className="vk-name" onClick={() => onOpen(m)}>{m.name}</button> : m.name}{m.id === me ? ' (mimi)' : ''} <span className={`vk-role r-${m.role}`}>{ROLES[m.role]}</span></strong><small>{m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada ya usajili' : ''}</small>
           <i className="vk-bar"><b style={{ width: `${(Number(m.total) / max) * 100}%` }} /></i></div>
         <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.shares ? (m.count ? `hisa ${m.count}` : 'hisa 0') : m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small>
           {onPayFor && m.id !== me && ['ACTIVE', 'PENDING_FEE'].includes(m.status) && <button type="button" className="vk-link" onClick={() => onPayFor(m)}>{m.status === 'PENDING_FEE' ? 'Mlipie ada' : 'Mlipie mchango'}</button>}
@@ -408,7 +410,10 @@ function Decide({ id, onDone, onCancel }: { id: string; onDone: (m: string) => v
 /** Malipo kwa simu: ombi la PIN linatumwa, ukurasa unasubiri jibu (sekunde 3 kila mara, hadi dakika 3) */
 type PayKind = 'JOIN_FEE' | 'CONTRIBUTION' | 'FINE' | 'SHARES' | 'SOCIAL' | 'LOAN_REPAY';
 const KIND_LABEL: Record<string, string> = { JOIN_FEE: 'Ada ya usajili', CONTRIBUTION: 'Mchango', FINE: 'Faini', SHARES: 'Hisa', SOCIAL: 'Mfuko wa jamii', LOAN_REPAY: 'Rejesho la mkopo' };
-function PayFlow({ g, kind, phone, forMember, fine, vicoba, onClose, onDone }: { g: Row; kind: PayKind; phone: string; forMember?: Row | null; fine?: Row | null; vicoba?: Row | null; onClose: () => void; onDone: (m: string) => void }) {
+function PayFlow({ g, kind, phone, forMember, fine, vicoba, fines, onClose, onDone }: { g: Row; kind: PayKind; phone: string; forMember?: Row | null; fine?: Row | null; vicoba?: Row | null; fines?: Row[]; onClose: () => void; onDone: (m: string) => void }) {
+  // v2.19: faini ambazo hazijalipwa zinajiongeza kwenye mchango (seva inazijumlisha; hapa zinaonyeshwa tu)
+  const addFines = kind === 'CONTRIBUTION' && !vicoba ? (fines ?? []) : [];
+  const fineSum = addFines.reduce((t, f) => t + Number(f.amount), 0);
   const [amount, setAmount] = useState(kind === 'JOIN_FEE' ? String(Number(g.joinFee)) : kind === 'LOAN_REPAY' && vicoba?.me?.loan ? String(Number(vicoba.me.loan.outstanding))
     : kind === 'SOCIAL' && vicoba?.settings.socialFundAmount ? String(Number(vicoba.settings.socialFundAmount)) : g.contributionAmount ? String(Number(g.contributionAmount)) : '');
   const [shares, setShares] = useState(1);
@@ -428,7 +433,7 @@ function PayFlow({ g, kind, phone, forMember, fine, vicoba, onClose, onDone }: {
   }, [pay]);
   useEffect(() => {
     if (pay?.status !== 'SUCCEEDED') return;
-    const what = kind === 'JOIN_FEE' ? 'Ada ya usajili' : kind === 'FINE' ? `Faini ya ${tsh(pay.amount)}` : kind === 'SHARES' ? `Hisa ${shares} (${tsh(pay.amount)})` : kind === 'SOCIAL' ? `Mchango wa mfuko wa jamii ${tsh(pay.amount)}` : kind === 'LOAN_REPAY' ? `Rejesho la mkopo ${tsh(pay.amount)}` : `Mchango wa ${tsh(pay.amount)}`;
+    const what = kind === 'JOIN_FEE' ? 'Ada ya usajili' : kind === 'CONTRIBUTION' && fineSum > 0 ? `Mchango na faini (${tsh(pay.amount)})` : kind === 'FINE' ? `Faini ya ${tsh(pay.amount)}` : kind === 'SHARES' ? `Hisa ${shares} (${tsh(pay.amount)})` : kind === 'SOCIAL' ? `Mchango wa mfuko wa jamii ${tsh(pay.amount)}` : kind === 'LOAN_REPAY' ? `Rejesho la mkopo ${tsh(pay.amount)}` : `Mchango wa ${tsh(pay.amount)}`;
     if (forMember) onDone(`${what} ya ${forMember.name} imepokelewa (${pay.receiptNo}). Amejulishwa kwa SMS.`);
     else onDone(kind === 'JOIN_FEE' ? `Ada ya usajili imepokelewa (${pay.receiptNo}). Karibu kikundini!` : `${what} imepokelewa (${pay.receiptNo}). Asante!`);
   }, [pay, kind, onDone, forMember, shares]);
@@ -444,7 +449,7 @@ function PayFlow({ g, kind, phone, forMember, fine, vicoba, onClose, onDone }: {
     <form className="card fp-card fp-login" onSubmit={start}>
       <h1>{({ JOIN_FEE: 'Ada ya usajili', FINE: 'Lipa faini', SHARES: 'Nunua hisa', SOCIAL: 'Mfuko wa jamii', LOAN_REPAY: 'Rejesha mkopo', CONTRIBUTION: 'Changia kikundi' } as Record<PayKind, string>)[kind]}</h1>
       <p className="muted">{g.name}</p>
-      {forMember && <div className="fp-balance"><span>Unamlipia</span><strong style={{ fontSize: 22 }}>{forMember.name}</strong><small>{forMember.memberNo ?? ''} · malipo yatahesabiwa kwake na atapata SMS ya risiti</small></div>}
+      {forMember && <div className="fp-balance"><span>Unamlipia</span><strong style={{ fontSize: 22 }}>{forMember.name}</strong><small>{forMember.memberNo ?? ''} · malipo yatahesabiwa kwake na atapata SMS ya risiti{kind === 'CONTRIBUTION' && !vicoba ? '. Faini zake ambazo hazijalipwa (kama zipo) zitaongezwa kwenye kiasi' : ''}</small></div>}
       {waiting ? (
         <div className="vk-wait">
           <div className="vk-spin" aria-hidden="true" />
@@ -459,6 +464,8 @@ function PayFlow({ g, kind, phone, forMember, fine, vicoba, onClose, onDone }: {
         <>
           {kind === 'CONTRIBUTION' && <div className="field"><label htmlFor="vk-amt">Kiasi (TSh)</label>
             <input id="vk-amt" className="input fp-big" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} required /></div>}
+          {fineSum > 0 && <div className="fp-balance vk-fine-add"><span>Jumla ya kulipa</span><strong>{tsh(Number(amount || 0) + fineSum)}</strong>
+            <small>Mchango {tsh(Number(amount || 0))} + faini {tsh(fineSum)} ({addFines.map((f) => f.label).join(', ')}) — faini zimeongezwa moja kwa moja</small></div>}
           {kind === 'JOIN_FEE' && <div className="fp-balance"><span>Kiasi</span><strong>{tsh(g.joinFee)}</strong><small>Mara moja tu</small></div>}
           {kind === 'SHARES' && <>
             <div className="field"><label>Idadi ya hisa (wiki hii unaweza hadi {weekLeft})</label>
@@ -900,7 +907,7 @@ function ShareoutPanel({ g, v, mine, onClose, onDone }: { g: Row; v: Row; mine: 
 // =====================================================================
 
 /** Namba ya kikundi (akaunti) — inanakiliwa na kushirikiwa kwa wanaotaka kujiunga */
-function AccountNo({ no, leader }: { no?: string; leader: boolean }) {
+function AccountNo({ no, code, leader }: { no?: string; code?: string; leader: boolean }) {
   const [copied, setCopied] = useState(false);
   if (!no) return null;
   const digits = no.replace(/\s/g, '');
@@ -910,12 +917,13 @@ function AccountNo({ no, leader }: { no?: string; leader: boolean }) {
   };
   return (
     <div className="vk-acc">
-      <span>Namba ya kikundi</span><b>{no}</b>
+      <span>Akaunti namba</span><b>{no}</b>{code && <><span>· Group ID</span><b>{code}</b></>}
       <button type="button" className="vk-link" onClick={copy}>{copied ? 'Imenakiliwa ✓' : leader ? 'Nakili kiungo cha kujiunga' : 'Nakili'}</button>
     </div>
   );
 }
 
+const LEAD_ORDER = ['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA'];
 /** Mtu yeyote: tafuta kikundi kwa namba yake, ona taarifa za jumla, omba kujiunga */
 function FindGroup({ onBack }: { onBack: () => void }) {
   const initial = (() => { try { return new URLSearchParams(location.search).get('kikundi') ?? ''; } catch { return ''; } })();
@@ -931,7 +939,7 @@ function FindGroup({ onBack }: { onBack: () => void }) {
     try { setG((await vapi<{ group: Row }>(`/public/groups/${encodeURIComponent(no.replace(/\D/g, ''))}`)).group); }
     catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
   };
-  useEffect(() => { if (initial.replace(/\D/g, '').length === 10) find(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (initial.replace(/\D/g, '').length >= 7) find(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setErr(null); setBusy(true);
     try { const r = await vapi<{ message: string }>(`/public/groups/${g!.accountNo}/join`, { method: 'POST', body: { phone, name: name || undefined, note: note || undefined } }); setSent(r.message); setJoin(false); }
@@ -943,21 +951,21 @@ function FindGroup({ onBack }: { onBack: () => void }) {
       <form className="card fp-card fp-login" onSubmit={find}>
         <button type="button" className="vk-link" onClick={onBack}>← Rudi</button>
         <div className="vk-hero"><span>COOPLINK VIKUNDI</span><h1>Tafuta kikundi</h1>
-          <p className="muted">Weka namba ya kikundi (tarakimu 10, inaanza na 7) uliyopewa na kiongozi wa kikundi.</p></div>
+          <p className="muted">Weka namba ya kikundi (mfano 1148001) uliyopewa na kiongozi wa kikundi.</p></div>
         <div className="field"><label htmlFor="vk-acc">Namba ya kikundi</label>
-          <input id="vk-acc" className="input fp-big" inputMode="numeric" placeholder="7000 0000 00" value={no} onChange={(e) => setNo(e.target.value.replace(/[^\d ]/g, '').slice(0, 13))} required /></div>
+          <input id="vk-acc" className="input fp-big" inputMode="numeric" placeholder="1148001" value={no} onChange={(e) => setNo(e.target.value.replace(/[^\d]/g, '').slice(0, 10))} required /></div>
         <Alert>{!g ? err : null}</Alert>
-        <Button type="submit" busy={busy && !g} disabled={no.replace(/\D/g, '').length !== 10}>Tafuta</Button>
+        <Button type="submit" busy={busy && !g} disabled={no.replace(/\D/g, '').length < 7}>Tafuta</Button>
       </form>
       {g && <div className="card fp-card vk-pub">
         <header><strong>{g.name}</strong><span className="muted">{g.typeLabel}</span></header>
         <dl className="vk-dl">
-          <dt>Namba ya kikundi</dt><dd>{g.accountNoText}</dd>
-          <dt>Msimbo</dt><dd>{g.code}</dd>
+          <dt>Namba ya akaunti</dt><dd><b>{g.accountNoText}</b></dd>
+          <dt>Group ID</dt><dd>{g.code}</dd>
           {(g.district || g.region) && <><dt>Eneo</dt><dd>{[g.district, g.region].filter(Boolean).join(', ')}</dd></>}
           <dt>Kilianzishwa</dt><dd>{date(g.createdAt)}</dd>
           <dt>Wanachama</dt><dd><b>{g.members.total}</b> ({g.members.active} hai{g.members.pending ? `, ${g.members.pending} wanasubiri ada` : ''})</dd>
-          {g.leaders.map((l: Row) => <Fragment key={l.role}><dt>{ROLES[l.role]}</dt><dd>{l.name}</dd></Fragment>)}
+          {[...g.leaders].sort((a: Row, z: Row) => LEAD_ORDER.indexOf(a.role) - LEAD_ORDER.indexOf(z.role)).map((l: Row) => <Fragment key={l.role}><dt>{ROLES[l.role]}</dt><dd>{l.name}</dd></Fragment>)}
           <dt>Ada ya usajili</dt><dd>{tsh(g.joinFee)} (mara moja)</dd>
           {freq && <><dt>Mchango</dt><dd>{freq}</dd></>}
           {g.sharePrice && <><dt>Bei ya hisa</dt><dd>{tsh(g.sharePrice)}</dd></>}
@@ -967,15 +975,12 @@ function FindGroup({ onBack }: { onBack: () => void }) {
         {sent && <Alert kind="ok">{sent}</Alert>}
         {!sent && g.status === 'ACTIVE' && !join && <Button onClick={() => { setJoin(true); setErr(null); }}>Omba kujiunga na kikundi hiki</Button>}
         {join && <form onSubmit={submit} className="vk-join">
-          <div className="field"><label htmlFor="vk-jp">Namba yako ya simu (mobile money)</label>
-            <input id="vk-jp" className="input fp-big" inputMode="tel" placeholder="07XXXXXXXX" value={phone} onChange={(e) => setPhone(e.target.value)} required /></div>
-          <div className="field"><label htmlFor="vk-jn">Jina kamili</label>
-            <input id="vk-jn" className="input" placeholder="Jina la kwanza na la mwisho" value={name} onChange={(e) => setName(e.target.value)} />
-            <small className="muted">Jina linathibitishwa kutoka usajili wa namba yako ya simu.</small></div>
+          <PhoneNameFields phoneLabel="Namba yako ya simu (mobile money)" phone={phone} onPhone={setPhone} name={name} onName={(v) => setName(v)}
+            lookup={(p) => vapi<LookupRes>(`/public/groups/${g.accountNo}/name?phone=${encodeURIComponent(p)}`)} autoFocus />
           <div className="field"><label htmlFor="vk-jx">Ujumbe kwa viongozi (hiari)</label>
             <input id="vk-jx" className="input" maxLength={200} placeholder="Mf. Mimi ni jirani wa Mzee Juma" value={note} onChange={(e) => setNote(e.target.value)} /></div>
           <Alert>{err}</Alert>
-          <Button type="submit" busy={busy} disabled={phone.trim().length < 9}>Tuma ombi</Button>
+          <Button type="submit" busy={busy} disabled={phone.trim().length < 9 || !name.trim()}>Tuma ombi</Button>
           <p className="fp-help">Viongozi wakikubali, utapata SMS yenye PIN ya kuingia, kisha utalipa ada ya usajili.</p>
         </form>}
       </div>}
@@ -984,7 +989,7 @@ function FindGroup({ onBack }: { onBack: () => void }) {
 }
 
 /** Viongozi: maombi ya kujiunga yaliyotumwa kwa namba ya kikundi */
-function JoinRequests({ rows, onDone }: { rows: Row[]; onDone: (m: string) => void }) {
+function JoinRequests({ rows, canDecide, onDone }: { rows: Row[]; canDecide: boolean; onDone: (m: string) => void }) {
   const [open, setOpen] = useState<{ id: string; decision: 'APPROVE' | 'REJECT' } | null>(null);
   const [pin, setPin] = useState(''); const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
@@ -1011,7 +1016,7 @@ function JoinRequests({ rows, onDone }: { rows: Row[]; onDone: (m: string) => vo
             <Alert>{err}</Alert>
             <div className="vk-actions"><Button size="sm" busy={busy} disabled={pin.length < 4} onClick={go}>Thibitisha</Button>
               <Button size="sm" variant="ghost" onClick={() => { setOpen(null); setErr(null); }}>Ghairi</Button></div>
-          </div> : <div className="vk-actions">
+          </div> : !canDecide ? <p className="vk-turn">Inasubiri Mwenyekiti akubali au akatae.</p> : <div className="vk-actions">
             <Button size="sm" onClick={() => { setOpen({ id: r.id, decision: 'APPROVE' }); setPin(''); setErr(null); }}>Kubali</Button>
             <Button size="sm" variant="secondary" onClick={() => { setOpen({ id: r.id, decision: 'REJECT' }); setPin(''); setErr(null); }}>Kataa</Button>
           </div>}
@@ -1123,7 +1128,9 @@ function Statement({ g, mine, members, memberId, onClose }: { g: Row; mine: Row;
 
 const PAY_ST: Record<string, string> = { ACTIVE: 'Hai', PENDING_FEE: 'Hajalipa ada ya usajili', LEFT: 'Ameondoka' };
 /** Taarifa za kina za mwanachama mmoja */
-function MemberDetail({ gid, id, vicoba, onClose, onStatement }: { gid: string; id: string; vicoba: boolean; onClose: () => void; onStatement: (id: string) => void }) {
+function MemberDetail({ gid, id, vicoba, chair, onRemoved, onClose, onStatement }: { gid: string; id: string; vicoba: boolean; chair: boolean; onRemoved: (m: string) => void; onClose: () => void; onStatement: (id: string) => void }) {
+  const [rm, setRm] = useState(false); const [pin, setPin] = useState(''); const [note, setNote] = useState('');
+  const [rmBusy, setRmBusy] = useState(false); const [rmErr, setRmErr] = useState<string | null>(null);
   const [d, setD] = useState<Row | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { vapi<Row>(`/groups/${gid}/members/${id}`).then(setD).catch((e) => setErr((e as Error).message)); }, [gid, id]);
@@ -1170,6 +1177,23 @@ function MemberDetail({ gid, id, vicoba, onClose, onStatement }: { gid: string; 
           <div className="fp-led-r"><strong>{tsh(p.amount)}</strong></div></div>)}</div>}
       </div>
       <div className="vk-actions"><Button onClick={() => onStatement(m.id)}>Taarifa (statement) ya {m.name.split(' ')[0]}</Button></div>
+      {chair && m.role === 'MWANACHAMA' && m.status !== 'LEFT' && <div className="card fp-card vk-remove">
+        {!rm ? <Button variant="ghost" onClick={() => { setRm(true); setRmErr(null); }}>Ondoa mjumbe huyu (hajalipa ada)</Button> : <>
+          <strong>Kumwondoa {m.name}</strong>
+          <p className="muted">Sababu: {m.status === 'PENDING_FEE' ? 'hajalipa ada ya usajili' : 'hajalipa ada ya mwezi (au ana faini ambazo hazijalipwa)'}. Mfumo unahakiki deni kwanza; kama amelipa kila kitu, hataondolewa. Michango yake inabaki kwenye kumbukumbu, naye anajulishwa kwa SMS.</p>
+          <input className="input" placeholder="Maelezo (hiari)" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
+          <input className="input fp-pin" type="password" inputMode="numeric" maxLength={6} placeholder="PIN yako" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
+          <Alert>{rmErr}</Alert>
+          <div className="vk-actions">
+            <Button busy={rmBusy} disabled={pin.length < 4} onClick={async () => {
+              setRmBusy(true); setRmErr(null);
+              try { const r = await vapi<{ message: string }>(`/groups/${gid}/members/${m.id}/leave`, { method: 'POST', body: { reason: m.status === 'PENDING_FEE' ? 'JOIN_FEE' : 'MONTHLY', note: note || undefined, pin } }); onRemoved(r.message); }
+              catch (x) { setRmErr((x as Error).message); } finally { setRmBusy(false); }
+            }}>Thibitisha kuondoa</Button>
+            <Button variant="ghost" onClick={() => setRm(false)}>Ghairi</Button>
+          </div>
+        </>}
+      </div>}
     </div>
   );
 }

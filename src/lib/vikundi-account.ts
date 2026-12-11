@@ -1,8 +1,8 @@
 // =====================================================================
 //  COOPLINK VIKUNDI — v2.18: NAMBA YA KIKUNDI (akaunti namba), TAARIFA (statements) na TAARIFA ZA KINA ZA MWANACHAMA
 //
-//  1. Namba ya kikundi: tarakimu 10, inatokana na msimbo wa kikundi (VK-0001) + tarakimu ya ukaguzi (Luhn),
-//     kwa hiyo kosa moja la kuandika linagunduliwa. Haihifadhiwi: haiwezi kutofautiana na msimbo wa kikundi.
+//  1. Namba ya kikundi (akaunti namba): 1148000 + namba ya mfululizo ya kikundi (VK-0001 -> 1148001). Haihifadhiwi:
+//     haiwezi kutofautiana na msimbo wa kikundi (Group ID).
 //     Kazi zake: kutafuta taarifa za jumla za kikundi (bila fedha) na kuomba kujiunga.
 //  2. Taarifa ya kikundi (statement): mapato na matumizi kwa kipindi, salio la mwanzo, salio la kila mstari na salio la mwisho.
 //     Salio linahesabiwa kwa kanuni zilezile za groupBalance (salio la mwisho la leo = salio la kikundi).
@@ -23,19 +23,27 @@ function luhn(digits: string) {
   }
   return String((10 - (sum % 10)) % 10);
 }
-/** VK-0012 -> "7000000125" (7 + namba ya mfululizo tarakimu 8 + tarakimu ya ukaguzi) */
+/**
+ * v2.19: namba ya akaunti ya kikundi ni rahisi: 1148001 kwa kikundi cha kwanza, 1148002 kwa cha pili, n.k.
+ * (1148000 + namba ya mfululizo ya msimbo wa kikundi VK-0001). Group ID ni msimbo wenyewe (VK-0001).
+ */
+export const ACCOUNT_BASE = 1_148_000;
 export function accountNo(code: string) {
-  const n = Number(code.replace(/\D/g, ''));
-  const base = `7${String(n).padStart(8, '0')}`;
-  return base + luhn(base);
+  return String(ACCOUNT_BASE + Number(code.replace(/\D/g, '')));
 }
-/** "7000 0001 25" kwa kuonyesha */
-export const fmtAccount = (a: string) => `${a.slice(0, 4)} ${a.slice(4, 8)} ${a.slice(8)}`;
-/** Namba iliyoandikwa -> msimbo wa kikundi (null ikiwa si sahihi au tarakimu ya ukaguzi haikubaliani) */
+/** Kwa kuonyesha (namba fupi — haigawanywi) */
+export const fmtAccount = (a: string) => a;
+/** Namba iliyoandikwa -> msimbo wa kikundi (null ikiwa si sahihi) */
 export function codeFromAccount(input: string): string | null {
   const d = String(input ?? '').replace(/\D/g, '');
-  if (!/^7\d{9}$/.test(d) || luhn(d.slice(0, 9)) !== d[9]) return null;
-  const n = Number(d.slice(1, 9));
+  // namba za zamani (v2.18, tarakimu 10 zinazoanza na 7 + tarakimu ya ukaguzi) bado zinakubaliwa
+  if (/^7\d{9}$/.test(d)) {
+    if (luhn(d.slice(0, 9)) !== d[9]) return null;
+    const n = Number(d.slice(1, 9));
+    return n > 0 ? `VK-${String(n).padStart(4, '0')}` : null;
+  }
+  if (!/^\d{7,9}$/.test(d)) return null;
+  const n = Number(d) - ACCOUNT_BASE;
   return n > 0 ? `VK-${String(n).padStart(4, '0')}` : null;
 }
 
@@ -73,9 +81,14 @@ function ledgerSql(groupId: string, vicoba: boolean) {
       from vikundi_shareouts s where s.group_id = ${groupId} and s.status in ('APPROVED', 'PAID')` : sql``;
   return sql`
     select coalesce(v.paid_at, v.created_at) as at, v.kind as type, v.receipt_no as ref, p.name as who,
-      case when v.kind = 'SHARES' and v.shares is not null then concat('hisa ', v.shares) else null end as detail, v.amount as cr, 0 as dr
+      case when v.kind = 'SHARES' and v.shares is not null then concat('hisa ', v.shares) else null end as detail,
+      case when v.kind = 'CONTRIBUTION' then v.amount - coalesce(v.fines_amount, 0) else v.amount end as cr, 0 as dr
       from vikundi_payments v join vikundi_members m on m.id = v.member_id join vikundi_people p on p.id = m.person_id
       where v.group_id = ${groupId} and v.status = 'SUCCEEDED' and v.kind in ${kinds}
+    union all
+    select coalesce(v.paid_at, v.created_at), 'FINE', v.receipt_no, p.name, 'pamoja na mchango', v.fines_amount, 0
+      from vikundi_payments v join vikundi_members m on m.id = v.member_id join vikundi_people p on p.id = m.person_id
+      where v.group_id = ${groupId} and v.status = 'SUCCEEDED' and v.kind = 'CONTRIBUTION' and coalesce(v.fines_amount, 0) > 0
     union all
     select coalesce(x.paid_at, x.approved_at, x.created_at), 'EXPENSE', x.expense_no, x.beneficiary_name, x.paid_ref, 0, x.amount
       from vikundi_expenses x where x.group_id = ${groupId} and x.status = 'PAID'
@@ -122,17 +135,21 @@ export async function memberDetail(tx: DbOrTx, groupId: string, memberId: string
     from vikundi_members m join vikundi_people p on p.id = m.person_id where m.id = ${memberId} and m.group_id = ${groupId}`)).rows;
   if (!m) return null;
   const [byKind, months, fines, loans, payments] = await Promise.all([
-    tx.execute<{ kind: string; total: string; n: number; last: string | null }>(sql`select kind, sum(amount)::text as total, count(*)::int as n, max(coalesce(paid_at, created_at)) as last
-      from vikundi_payments where member_id = ${memberId} and status = 'SUCCEEDED' group by kind`),
+    tx.execute<{ kind: string; total: string; n: number; last: string | null }>(sql`select kind, sum(amt)::text as total, count(*)::int as n, max(at) as last from (
+        select kind, case when kind = 'CONTRIBUTION' then amount - coalesce(fines_amount, 0) else amount end as amt, coalesce(paid_at, created_at) as at
+          from vikundi_payments where member_id = ${memberId} and status = 'SUCCEEDED'
+        union all
+        select 'FINE', fines_amount, coalesce(paid_at, created_at) from vikundi_payments
+          where member_id = ${memberId} and status = 'SUCCEEDED' and kind = 'CONTRIBUTION' and coalesce(fines_amount, 0) > 0) t group by kind`),
     // michango ya kila mwezi (miezi 12 iliyopita, saa za EAT)
-    tx.execute<{ month: string; total: string }>(sql`select to_char(coalesce(paid_at, created_at) at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') as month, sum(amount)::text as total
+    tx.execute<{ month: string; total: string }>(sql`select to_char(coalesce(paid_at, created_at) at time zone 'Africa/Dar_es_Salaam', 'YYYY-MM') as month, sum(amount - coalesce(fines_amount, 0))::text as total
       from vikundi_payments where member_id = ${memberId} and status = 'SUCCEEDED' and kind in ('CONTRIBUTION', 'SHARES')
         and coalesce(paid_at, created_at) > now() - interval '13 months' group by 1 order by 1`),
     tx.execute<{ period: string; amount: string; status: string; reason: string | null; paidAt: string | null }>(sql`select period, amount::text, status, reason, paid_at as "paidAt"
       from vikundi_fines where member_id = ${memberId} order by period desc limit 24`),
     tx.execute<{ loanNo: string; principal: string; totalDue: string; paid: string; status: string; disbursedAt: string | null; dueDate: string | null }>(sql`select loan_no as "loanNo", principal::text, total_due::text as "totalDue", paid::text, status, disbursed_at as "disbursedAt", due_date as "dueDate"
       from vikundi_loans where member_id = ${memberId} order by created_at desc limit 20`),
-    tx.execute<{ kind: string; amount: string; shares: number | null; receiptNo: string | null; at: string; payer: string | null }>(sql`select v.kind, v.amount::text, v.shares, v.receipt_no as "receiptNo", coalesce(v.paid_at, v.created_at) as at,
+    tx.execute<{ kind: string; amount: string; shares: number | null; receiptNo: string | null; at: string; payer: string | null; finesAmount: string | null }>(sql`select v.kind, v.amount::text, v.shares, v.fines_amount::text as "finesAmount", v.receipt_no as "receiptNo", coalesce(v.paid_at, v.created_at) as at,
       case when v.created_by_member_id is not null and v.created_by_member_id <> v.member_id then (select pp.name from vikundi_members pm join vikundi_people pp on pp.id = pm.person_id where pm.id = v.created_by_member_id) end as payer
       from vikundi_payments v where v.member_id = ${memberId} and v.status = 'SUCCEEDED' order by coalesce(v.paid_at, v.created_at) desc limit 100`),
   ]);
@@ -160,7 +177,8 @@ export async function memberStatement(tx: DbOrTx, groupId: string, memberId: str
   const rows = (await tx.execute<{ at: string; type: string; ref: string | null; detail: string | null; paid: string; received: string }>(sql`
     select * from (
       select coalesce(v.paid_at, v.created_at) as at, v.kind as type, v.receipt_no as ref,
-        case when v.kind = 'SHARES' and v.shares is not null then concat('hisa ', v.shares) else null end as detail, v.amount::text as paid, '0' as received
+        case when v.kind = 'SHARES' and v.shares is not null then concat('hisa ', v.shares)
+          when coalesce(v.fines_amount, 0) > 0 then concat('pamoja na faini TSh ', to_char(v.fines_amount, 'FM999,999,990')) else null end as detail, v.amount::text as paid, '0' as received
         from vikundi_payments v where v.member_id = ${memberId} and v.status = 'SUCCEEDED'
       union all
       select coalesce(l.disbursed_at, l.created_at), 'LOAN', l.loan_no, l.disbursed_ref, '0', l.principal::text

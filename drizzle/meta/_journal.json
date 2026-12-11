@@ -365,6 +365,13 @@
       "when": 1796927017760,
       "tag": "0051_vikundi_join_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797016724317,
+      "tag": "0052_payment_fines",
+      "breakpoints": true
     }
   ]
 }
