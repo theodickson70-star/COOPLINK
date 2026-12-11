@@ -358,6 +358,13 @@
       "when": 1796851445057,
       "tag": "0050_expense_payout_name",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796927017760,
+      "tag": "0051_vikundi_join_requests",
+      "breakpoints": true
     }
   ]
 }

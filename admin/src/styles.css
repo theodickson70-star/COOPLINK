@@ -3125,3 +3125,28 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-decide .input { max-width: 130px; }
 
 .vk-turn { margin: 4px 0; font-size: 13px; color: #92400e; }
+
+/* v2.18: namba ya kikundi, maombi ya kujiunga, wanachama, taarifa (statement) */
+.vk-acc { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 12px; border-radius: 10px; background: var(--tint); border: 1px dashed var(--line); font-size: 13px; }
+.vk-acc span { color: var(--muted); }
+.vk-acc b { letter-spacing: .06em; font-size: 15px; font-variant-numeric: tabular-nums; }
+.vk-reqs { display: grid; gap: 10px; }
+.vk-mem-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0; }
+.vk-mem-kpis > div { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: grid; gap: 2px; }
+.vk-mem-kpis span { font-size: 12px; color: var(--muted); }
+.vk-mem-kpis strong { font-size: 16px; }
+.vk-mem-kpis small { font-size: 11px; color: var(--muted); }
+.vk-mem-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.vk-mem-bar .input:first-child { flex: 1 1 200px; }
+.vk-mem-bar select.input { width: auto; flex: 0 1 220px; }
+.vk-num { color: var(--muted); font-weight: 500; margin-right: 2px; font-variant-numeric: tabular-nums; }
+.vk-name { background: none; border: 0; padding: 0; font: inherit; color: var(--green, #1f6f43); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.vk-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0; }
+.vk-dl dt { color: var(--muted); font-size: 13px; }
+.vk-dl dd { margin: 0; }
+.vk-pub header { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.vk-join { display: grid; gap: 10px; margin-top: 10px; }
+.vk-stmt td, .vk-stmt th { white-space: nowrap; }
+.vk-stmt td:nth-child(2) { white-space: normal; }
+.vk-open td { font-style: italic; color: #5b6b62; }
+@media print { .vk-stmt { font-size: 10px; } .vk-stmt td, .vk-stmt th { white-space: normal; } }

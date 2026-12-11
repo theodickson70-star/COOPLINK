@@ -465,3 +465,14 @@ test('Kutoa pesa kupitia ABLINER (salio la michango): ukaguzi wa salio, matokeo 
   await call('PUT', '/api/v1/owner/vikundi/settings', owner, { joinFee: 1240, autoPayout: false, autoPayoutMax: 500000, payoutFeeFrom: 'GROUP', payoutProvider: 'ABLINER', confirmPassword: 'OwnerPass2026' });
   for (const k of ['ABLINER_API_KEY', 'ABLINER_WEBHOOK_SECRET', 'ABLINER_BASE_URL']) delete process.env[k];
 });
+
+test('v2.18 Taarifa ya VICOBA: salio la mwisho = mfuko wa mikopo + mfuko wa jamii', async () => {
+  const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+  const from = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const g = (await call('GET', G(), treasurer)).body;
+  const st = await call('GET', `${G('/statement')}?from=${from}&to=${today}`, treasurer);
+  assert.equal(st.status, 200, JSON.stringify(st.body));
+  assert.equal(st.body.closing, g.balance.balance);
+  const types = new Set(st.body.lines.map((l: any) => l.type));
+  for (const t of ['SHARES', 'LOAN', 'SHAREOUT', 'FEE']) assert.ok(types.has(t), `mstari wa ${t}`);
+});

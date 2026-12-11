@@ -8,6 +8,7 @@ import { enqueue, scheduleFlush } from '../../lib/sms';
 import { staffWith } from '../../lib/reminders';
 import { PROVIDER_LABEL, providerReady, resolvePayout, startPayout, syncPayout, type PayoutProvider } from '../../lib/vikundi-payout';
 import { ABLINER_MIN_PAYOUT, ablinerBalance, ablinerConfig } from '../../lib/abliner';
+import { accountNo, fmtAccount } from '../../lib/vikundi-account';
 import { getCapabilities, teepayConfig } from '../../lib/teepay';
 import { isVicoba, markLoanDisbursed, markShareoutLinePaid, vicobaState } from '../../lib/vicoba';
 import { z } from 'zod';
@@ -46,7 +47,7 @@ ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, r
     (select count(*) as n, coalesce(sum(principal), 0) as t from vikundi_loans where status = 'APPROVED') b,
     (select count(*) as n, coalesce(sum((l->>'payout')::numeric), 0) as t from vikundi_shareouts s, jsonb_array_elements(coalesce(s.lines, '[]'::jsonb)) l
       where s.status = 'APPROVED' and l->>'paidAt' is null and (l->>'payout')::numeric > 0) c`)).rows;
-  res.json({ groups: rows, totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee, smsHealth: await vikundiSmsHealth() });
+  res.json({ groups: rows.map((r) => ({ ...r, accountNo: fmtAccount(accountNo(String(r.code))) })), totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee, smsHealth: await vikundiSmsHealth() });
 }));
 
 const leader = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema });
@@ -266,7 +267,7 @@ ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req,
   const rsms = ids.length ? Object.fromEntries((await db.execute<{ ref: string; status: string; error: string | null }>(sql`
     select distinct on (reference_id) reference_id as ref, status::text as status, error from sms_logs
     where kind = 'VIKUNDI_RECEIPT' and reference_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) order by reference_id, created_at desc`)).rows.map((r) => [r.ref, r])) : {};
-  res.json({ group: g, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance,
+  res.json({ group: { ...g, accountNo: fmtAccount(accountNo(g.code)) }, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance,
     payments: (payments.rows as { id: string }[]).map((p) => ({ ...p, receiptSms: rsms[p.id] ?? null })), expenses, smsHealth: await vikundiSmsHealth(g.id), vicoba: isVicoba(g) ? await vicobaState(g) : null, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
 }));
 

@@ -470,3 +470,80 @@ test('Faini: Mwenyekiti anaweka kanuni, anawatoza waliochelewa, anafuta; mwanach
   assert.match(rc.message, /faini TSh 2,000 ya \w+ \d{4} imelipwa na \w+, risiti VKR-/);
   assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/pay`, chair, { kind: 'FINE', forMemberId: zaw.id, fineId: zf.id })).status, 409, 'imeshalipwa');
 });
+
+test('v2.18 Namba ya kikundi: taarifa za umma (bila fedha), ombi la kujiunga, viongozi wanaidhinisha', async () => {
+  const g = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
+  assert.match(g.group.accountNo, /^7\d{3} \d{4} \d{2}$/);
+  const acc = g.group.accountNo.replace(/\s/g, '');
+  const pub = await call('GET', `/api/v1/vikundi/public/groups/${acc}`);
+  assert.equal(pub.status, 200, JSON.stringify(pub.body));
+  assert.equal(pub.body.group.name, g.group.name);
+  assert.ok(pub.body.group.members.active >= 3);
+  assert.ok(!/balance|collected|phone/i.test(JSON.stringify(pub.body)), 'hakuna fedha wala simu kwa umma');
+  const wrong = acc.slice(0, 9) + String((Number(acc[9]) + 1) % 10);
+  assert.equal((await call('GET', `/api/v1/vikundi/public/groups/${wrong}`)).status, 400, 'tarakimu ya ukaguzi');
+
+  const newPh = ph();
+  assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(newPh), name: 'Rehema' })).status, 400, 'jina kamili');
+  const j = await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(newPh), name: 'Rehema Juma' });
+  assert.equal(j.status, 201, JSON.stringify(j.body));
+  assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(newPh), name: 'Rehema Juma' })).status, 200, 'ombi moja tu');
+  assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(L.KATIBU), name: 'Neema Ali' })).status, 409, 'tayari ni mwanachama');
+  await flushSms();
+  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_JOIN_REQUEST'`)).rows[0].n >= 2, 'viongozi wanajulishwa');
+
+  const reqs = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body.joinRequests;
+  assert.equal(reqs.length, 1);
+  assert.equal((await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, chair, { decision: 'APPROVE', pin: '1111' })).status, 400, 'PIN');
+  const ok = await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, chair, { decision: 'APPROVE', pin: '2580' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.ok(ok.body.member.memberNo);
+  assert.equal((await call('POST', `/api/v1/vikundi/join-requests/${reqs[0].id}/decide`, chair, { decision: 'APPROVE', pin: '2580' })).status, 409);
+  // mwanachama mpya (si kiongozi) anaingia: haoni maombi wala hawezi kuamua
+  member = await vkLogin(newPh, '5937');
+  const ph2 = ph();
+  assert.equal((await call('POST', `/api/v1/vikundi/public/groups/${acc}/join`, undefined, { phone: loc(ph2), name: 'Baraka Musa' })).status, 201);
+  const r2 = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body.joinRequests[0];
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).body.joinRequests.length, 0, 'wanachama wa kawaida hawaoni maombi');
+  assert.equal((await call('POST', `/api/v1/vikundi/join-requests/${r2.id}/decide`, member, { decision: 'APPROVE', pin: '5937' })).status, 403);
+  const rj = await call('POST', `/api/v1/vikundi/join-requests/${r2.id}/decide`, chair, { decision: 'REJECT', pin: '2580', note: 'Hatumjui' });
+  assert.equal(rj.status, 200, JSON.stringify(rj.body));
+});
+
+test('v2.18 Taarifa (statement) ya kikundi inalingana na salio; taarifa za kina za mwanachama', async () => {
+  const today = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+  const yearAgo = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+  const g = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
+  const st = await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}`, chair);
+  assert.equal(st.status, 200, JSON.stringify(st.body));
+  assert.equal(st.body.opening, '0.00');
+  assert.equal(st.body.closing, g.balance.balance, 'salio la mwisho = salio la kikundi');
+  assert.equal((Number(st.body.totalIn) - Number(st.body.totalOut)).toFixed(2), st.body.closing);
+  assert.ok(st.body.lines.length > 0 && st.body.lines.every((l: any) => l.type !== 'JOIN_FEE'), 'ada ya usajili si fedha za kikundi');
+  assert.equal(st.body.lines[st.body.lines.length - 1].balance, st.body.closing);
+  const fut = (await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=2099-01-01&to=2099-01-31`, chair)).body;
+  assert.equal(fut.lines.length, 0);
+  assert.equal(fut.opening, g.balance.balance);
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${today}&to=${yearAgo}`, chair)).status, 400);
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}`, member)).status, 403, 'mwanachama ambaye hajalipa ada ya usajili');
+
+  const meM = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).body.me;
+  const meC = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body.me;
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}&memberId=${meC.memberId}`, member)).status, 403);
+  const ms = await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}&memberId=${meM.memberId}`, member);
+  assert.equal(ms.status, 200, JSON.stringify(ms.body));
+  assert.equal(ms.body.totalPaid, '0.00', 'mwanachama mpya hajalipa bado');
+  const cs = (await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}&memberId=${meC.memberId}`, chair)).body;
+  assert.ok(Number(cs.totalPaid) > 0 && cs.lines.some((l: any) => l.type === 'JOIN_FEE'));
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/statement?from=${yearAgo}&to=${today}&memberId=${meM.memberId}`, chair)).status, 200, 'kiongozi');
+
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/members/${meC.memberId}`, member)).status, 403);
+  const dm = await call('GET', `/api/v1/vikundi/groups/${groupId}/members/${meM.memberId}`, chair);
+  assert.equal(dm.status, 200, JSON.stringify(dm.body));
+  assert.equal(dm.body.member.status, 'PENDING_FEE');
+  const det = await call('GET', `/api/v1/vikundi/groups/${groupId}/members/${meC.memberId}`, chair);
+  assert.equal(det.body.member.id, meC.memberId);
+  assert.ok(det.body.payments.length > 0);
+  assert.ok(det.body.totals.kinds.JOIN_FEE);
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/members/${meM.memberId}`, member)).status, 200, 'mwenyewe');
+});

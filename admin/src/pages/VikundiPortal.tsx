@@ -4,7 +4,7 @@
 //  Mwanachama: anaona salio la kikundi, michango ya kila mmoja na matumizi yote; analipa ada na michango kwa simu.
 //  Kiongozi: anaongeza wanachama, anaomba msaada, anaidhinisha maombi ya viongozi wenzake (kwa PIN yake).
 // =====================================================================
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { LogoMark, Wordmark } from '../components/Logo';
 import { Alert, Button, Loading } from '../components/ui';
 import { date, dateTime, tsh } from '../lib/format';
@@ -42,7 +42,7 @@ const XST: Record<string, [string, string]> = {
 
 export function VikundiPortal() {
   const [me, setMe] = useState<Me | null>(null);
-  const [state, setState] = useState<'loading' | 'login' | 'ready'>(getToken() ? 'loading' : 'login');
+  const [state, setState] = useState<'loading' | 'login' | 'ready' | 'find'>(typeof location !== 'undefined' && /[?&]kikundi=/.test(location.search) ? 'find' : getToken() ? 'loading' : 'login');
   const [notice, setNotice] = useState<string | null>(null);
   const [groupId, setGroupId] = useState<string | null>(null);
   const logout = useCallback((msg?: string) => { setToken(null); setMe(null); setGroupId(null); setNotice(msg ?? null); setState('login'); }, []);
@@ -62,7 +62,8 @@ export function VikundiPortal() {
       </header>
       <main className="fp-main">
         {state === 'loading' && <Loading />}
-        {state === 'login' && <Login notice={notice} onDone={() => { setNotice(null); setState('loading'); }} />}
+        {state === 'login' && <Login notice={notice} onDone={() => { setNotice(null); setState('loading'); }} onFind={() => setState('find')} />}
+        {state === 'find' && <FindGroup onBack={() => setState(getToken() ? 'loading' : 'login')} />}
         {state === 'ready' && me && (me.person.mustChange ? <ChangePin forced onDone={load} />
           : groupId ? <GroupHome id={groupId} me={me} onBack={me.groups.length > 1 ? () => setGroupId(null) : undefined} onExpired={logout} onReload={load} />
           : <Groups me={me} onPick={setGroupId} />)}
@@ -71,7 +72,7 @@ export function VikundiPortal() {
   );
 }
 
-function Login({ notice, onDone }: { notice: string | null; onDone: () => void }) {
+function Login({ notice, onDone, onFind }: { notice: string | null; onDone: () => void; onFind: () => void }) {
   const [phone, setPhone] = useState(''); const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
   const [forgot, setForgot] = useState(false); const [sent, setSent] = useState<string | null>(null);
@@ -96,7 +97,8 @@ function Login({ notice, onDone }: { notice: string | null; onDone: () => void }
       <Alert>{err}</Alert>
       <Button type="submit" busy={busy} disabled={phone.trim().length < 9 || (!forgot && pin.length < 4)}>{forgot ? 'Nitumie PIN mpya' : 'Ingia'}</Button>
       <button type="button" className="vk-link" onClick={() => { setForgot(!forgot); setErr(null); }}>{forgot ? '← Rudi kuingia' : 'Nimesahau PIN'}</button>
-      <p className="fp-help">Huna akaunti? Kikundi kinafunguliwa na CoopLink; kisha kiongozi wa kikundi anakuongeza na unapata PIN kwa SMS.</p>
+      <button type="button" className="vk-link" onClick={onFind}>Tafuta kikundi kwa namba ya kikundi / Omba kujiunga →</button>
+      <p className="fp-help">Huna akaunti? Omba kujiunga kwa namba ya kikundi (uliza kiongozi wa kikundi), au kiongozi akuongeze moja kwa moja. Utapata PIN kwa SMS.</p>
     </form>
   );
 }
@@ -149,7 +151,9 @@ function Groups({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
 function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me; onBack?: () => void; onExpired: (m?: string) => void; onReload: () => void }) {
   const [d, setD] = useState<Row | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin' | 'report' | 'fines' | 'loans' | 'loanReq' | 'shareout'>('home');
+  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin' | 'report' | 'fines' | 'loans' | 'loanReq' | 'shareout' | 'statement' | 'member'>('home');
+  const [memberId, setMemberId] = useState<string | null>(null);
+  const [stmtMember, setStmtMember] = useState<string | null>(null);
   const [payKind, setPayKind] = useState<PayKind>('CONTRIBUTION');
   const [payFor, setPayFor] = useState<Row | null>(null);
   const [payFine, setPayFine] = useState<Row | null>(null);
@@ -181,6 +185,8 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
     onPay={(f, member) => { setPayFine(f); setPayFor(member); setPayKind('FINE'); setView('pay'); }} />;
   if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
   if (view === 'report') return <Report gid={g.id} onClose={() => setView('home')} />;
+  if (view === 'statement') return <Statement g={g} mine={mine} members={d.members} memberId={stmtMember} onClose={() => { setStmtMember(null); setView('home'); }} />;
+  if (view === 'member' && memberId) return <MemberDetail gid={g.id} id={memberId} vicoba={!!v} onClose={() => setView('members')} onStatement={(id) => { setStmtMember(id); setView('statement'); }} />;
   if (view === 'request') return <RequestHelp g={g} members={d.members} available={b.available} onClose={() => setView('home')} onDone={done} />;
   return (
     <div className="fp-home">
@@ -189,8 +195,10 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         <small>{g.code} · {ROLES[mine.role]}</small>
         <h1>{g.name}</h1>
         <p className="muted">{me.person.name} · {mine.memberNo}</p>
+        <AccountNo no={g.accountNo} leader={mine.leader} />
       </section>
       <Alert kind="ok">{ok}</Alert>
+      {mine.leader && (d.joinRequests as Row[]).length > 0 && <JoinRequests rows={d.joinRequests} onDone={(m) => { setOk(m); load(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa kwa muda na CoopLink. Michango mipya haipokelewi.</Alert>}
       {mine.status === 'PENDING_FEE' ? (
         <div className="card fp-card vk-fee">
@@ -261,12 +269,13 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
         </>
       )}
       <div className="fp-tabs vk-tabs">
-        {([['home', 'Malipo yangu'], ['members', 'Wanachama'], ...(v ? [['loans', `Mikopo${loansToDecide.length ? ` (${loansToDecide.length})` : ''}`]] : []), ['expenses', `${v ? 'Msaada' : 'Maombi ya kutoa pesa'}${pendingMine.length ? ` (${pendingMine.length})` : ''}`]] as [typeof view, string][]).map(([k, l]) =>
-          <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => setView(k)}>{l}</button>)}
+        {([['home', 'Malipo yangu'], ['members', 'Wanachama'], ...(v ? [['loans', `Mikopo${loansToDecide.length ? ` (${loansToDecide.length})` : ''}`]] : []), ['expenses', `${v ? 'Msaada' : 'Maombi ya kutoa pesa'}${pendingMine.length ? ` (${pendingMine.length})` : ''}`], ['statement', 'Taarifa (statement)']] as [typeof view, string][]).map(([k, l]) =>
+          <button key={k} type="button" className={view === k ? 'on' : ''} onClick={() => { setStmtMember(null); setView(k); }}>{l}</button>)}
       </div>
       {view === 'home' && <MyPayments rows={d.myPayments} />}
       {view === 'members' && <Members rows={v ? d.members.map((x: Row) => { const s = (v.memberShares as Row[]).find((y) => y.memberId === x.id); return { ...x, total: s?.value ?? '0', count: s?.shares ?? 0, shares: true }; }) : d.members}
-        me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)}
+        me={mine.memberId} gid={mine.leader ? g.id : null} onMsg={(m) => setOk(m)} vicoba={!!v}
+        onOpen={(x) => { if (mine.leader || x.id === mine.memberId) { setMemberId(x.id); setView('member'); } }}
         onPayFor={mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && g.status === 'ACTIVE' ? (x) => pay(x.status === 'PENDING_FEE' ? 'JOIN_FEE' : v ? 'SHARES' : 'CONTRIBUTION', x) : undefined} />}
       {view === 'loans' && v && <Loans v={v} mine={mine} onChange={(m) => { setOk(m); load(); }} />}
       {view === 'expenses' && <Expenses rows={d.expenses} mine={mine} ff={ffFlow} onChange={(m) => { setOk(m); load(); }} />}
@@ -288,7 +297,16 @@ function MyPayments({ rows }: { rows: Row[] }) {
   );
 }
 
-function Members({ rows, me, gid, onMsg, onPayFor }: { rows: Row[]; me: string; gid: string | null; onMsg: (m: string) => void; onPayFor?: (m: Row) => void }) {
+function Members({ rows: all, me, gid, onMsg, onPayFor, onOpen, vicoba }: { rows: Row[]; me: string; gid: string | null; onMsg: (m: string) => void; onPayFor?: (m: Row) => void; onOpen?: (m: Row) => void; vicoba?: boolean }) {
+  const [q, setQ] = useState('');
+  const [filter, setFilter] = useState<'ALL' | 'ACTIVE' | 'PENDING_FEE' | 'LEADERS' | 'NONE'>('ALL');
+  const [sort, setSort] = useState<'role' | 'name' | 'total' | 'newest' | 'no'>('role');
+  const live = all.filter((r) => r.status !== 'LEFT');
+  const ql = q.trim().toLowerCase();
+  const rows = live.filter((m) => (!ql || `${m.name} ${m.memberNo} ${m.phone}`.toLowerCase().includes(ql))
+    && (filter === 'ALL' || (filter === 'LEADERS' ? m.role !== 'MWANACHAMA' : filter === 'NONE' ? m.status === 'ACTIVE' && !Number(m.total) : m.status === filter)))
+    .sort((a, z) => sort === 'name' ? a.name.localeCompare(z.name) : sort === 'total' ? Number(z.total) - Number(a.total)
+      : sort === 'newest' ? String(z.joinedAt ?? '').localeCompare(String(a.joinedAt ?? '')) : sort === 'no' ? a.memberNo.localeCompare(z.memberNo) : 0);
   const max = Math.max(1, ...rows.map((r) => Number(r.total)));
   const [busy, setBusy] = useState<string | null>(null);
   const resend = async (m: Row) => {
@@ -299,16 +317,36 @@ function Members({ rows, me, gid, onMsg, onPayFor }: { rows: Row[]; me: string; 
     } catch (x) { onMsg((x as Error).message); } finally { setBusy(null); }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+  const sum = live.reduce((a, m) => a + Number(m.total), 0);
   return (
-    <div className="card fp-list">{rows.filter((r) => r.status !== 'LEFT').map((m) => (
+    <>
+    <div className="vk-mem-kpis">
+      <div><span>Wanachama</span><strong>{live.length}</strong></div>
+      <div><span>Hai</span><strong>{live.filter((m) => m.status === 'ACTIVE').length}</strong></div>
+      <div><span>Hawajalipa ada</span><strong>{live.filter((m) => m.status === 'PENDING_FEE').length}</strong></div>
+      <div><span>{vicoba ? 'Thamani ya hisa' : 'Michango yote'}</span><strong>{tsh(sum)}</strong></div>
+    </div>
+    <div className="vk-mem-bar">
+      <input className="input" placeholder="Tafuta jina, namba au simu" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Tafuta mwanachama" />
+      <select className="input" value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} aria-label="Chuja">
+        <option value="ALL">Wote</option><option value="ACTIVE">Hai</option><option value="PENDING_FEE">Hawajalipa ada</option><option value="LEADERS">Viongozi</option><option value="NONE">Hawajachangia bado</option>
+      </select>
+      <select className="input" value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} aria-label="Panga">
+        <option value="role">Panga: viongozi kwanza</option><option value="name">Panga: jina (A–Z)</option><option value="total">Panga: mchango mkubwa</option><option value="newest">Panga: waliojiunga karibuni</option><option value="no">Panga: namba ya uanachama</option>
+      </select>
+    </div>
+    {rows.length === 0 && <div className="card fp-card fp-empty">Hakuna mwanachama anayelingana na utafutaji.</div>}
+    <div className="card fp-list">{rows.map((m, i) => (
       <div className="fp-led vk-mem" key={m.id}>
-        <div><strong>{m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
+        <div><strong><span className="vk-num">{i + 1}.</span> {onOpen && (gid || m.id === me) ? <button type="button" className="vk-name" onClick={() => onOpen(m)}>{m.name}</button> : m.name}{m.id === me ? ' (mimi)' : ''}</strong><small>{ROLES[m.role]} · {m.memberNo} · {m.phone}{m.status === 'PENDING_FEE' ? ' · hajalipa ada' : ''}</small>
           <i className="vk-bar"><b style={{ width: `${(Number(m.total) / max) * 100}%` }} /></i></div>
         <div className="fp-led-r"><strong>{tsh(m.total)}</strong><small>{m.shares ? (m.count ? `hisa ${m.count}` : 'hisa 0') : m.count ? `mara ${m.count}${m.last ? ` · ${date(m.last)}` : ''}` : 'bado'}</small>
           {onPayFor && m.id !== me && ['ACTIVE', 'PENDING_FEE'].includes(m.status) && <button type="button" className="vk-link" onClick={() => onPayFor(m)}>{m.status === 'PENDING_FEE' ? 'Mlipie ada' : 'Mlipie mchango'}</button>}
           {gid && m.id !== me && <button type="button" className="vk-link" disabled={busy === m.id} onClick={() => resend(m)}>{busy === m.id ? 'Inatuma…' : 'Tuma PIN upya'}</button>}</div>
       </div>
     ))}</div>
+    {onOpen && <p className="fp-help">{gid ? 'Bonyeza jina la mwanachama kuona taarifa zake za kina.' : 'Bonyeza jina lako kuona taarifa zako za kina.'}</p>}
+    </>
   );
 }
 
@@ -853,6 +891,285 @@ function ShareoutPanel({ g, v, mine, onClose, onDone }: { g: Row; v: Row; mine: 
       {(v.shareouts as Row[]).filter((s) => s.status !== 'PENDING_APPROVAL').map((s) => (
         <div key={s.id} className="card fp-card"><strong>Mzunguko {s.cycleNo}: {({ APPROVED: 'CoopLink inalipa', PAID: 'Umelipwa wote', REJECTED: 'Ulikataliwa', CANCELLED: 'Ulighairiwa' } as Record<string, string>)[s.status] ?? s.status}</strong>
           {s.fund && <p className="fp-help">Uligawanywa {tsh(s.fund)} kwa hisa {s.totalShares} · faida {tsh(s.profit)}</p>}</div>))}
+    </div>
+  );
+}
+
+// =====================================================================
+//  v2.18: NAMBA YA KIKUNDI, MAOMBI YA KUJIUNGA, TAARIFA (STATEMENT) NA TAARIFA ZA KINA ZA MWANACHAMA
+// =====================================================================
+
+/** Namba ya kikundi (akaunti) — inanakiliwa na kushirikiwa kwa wanaotaka kujiunga */
+function AccountNo({ no, leader }: { no?: string; leader: boolean }) {
+  const [copied, setCopied] = useState(false);
+  if (!no) return null;
+  const digits = no.replace(/\s/g, '');
+  const link = `${location.origin}/vikundi?kikundi=${digits}`;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(leader ? `Jiunge na kikundi chetu kwa namba ${no}: ${link}` : no); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* */ }
+  };
+  return (
+    <div className="vk-acc">
+      <span>Namba ya kikundi</span><b>{no}</b>
+      <button type="button" className="vk-link" onClick={copy}>{copied ? 'Imenakiliwa ✓' : leader ? 'Nakili kiungo cha kujiunga' : 'Nakili'}</button>
+    </div>
+  );
+}
+
+/** Mtu yeyote: tafuta kikundi kwa namba yake, ona taarifa za jumla, omba kujiunga */
+function FindGroup({ onBack }: { onBack: () => void }) {
+  const initial = (() => { try { return new URLSearchParams(location.search).get('kikundi') ?? ''; } catch { return ''; } })();
+  const [no, setNo] = useState(initial);
+  const [g, setG] = useState<Row | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [join, setJoin] = useState(false);
+  const [phone, setPhone] = useState(''); const [name, setName] = useState(''); const [note, setNote] = useState('');
+  const [sent, setSent] = useState<string | null>(null);
+  const find = async (e?: FormEvent) => {
+    e?.preventDefault(); setErr(null); setG(null); setSent(null); setJoin(false); setBusy(true);
+    try { setG((await vapi<{ group: Row }>(`/public/groups/${encodeURIComponent(no.replace(/\D/g, ''))}`)).group); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  useEffect(() => { if (initial.replace(/\D/g, '').length === 10) find(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try { const r = await vapi<{ message: string }>(`/public/groups/${g!.accountNo}/join`, { method: 'POST', body: { phone, name: name || undefined, note: note || undefined } }); setSent(r.message); setJoin(false); }
+    catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  const freq = g?.contributionAmount ? `${tsh(g.contributionAmount)} ${FREQ[g.contributionFrequency] ?? ''}` : null;
+  return (
+    <div className="fp-home">
+      <form className="card fp-card fp-login" onSubmit={find}>
+        <button type="button" className="vk-link" onClick={onBack}>← Rudi</button>
+        <div className="vk-hero"><span>COOPLINK VIKUNDI</span><h1>Tafuta kikundi</h1>
+          <p className="muted">Weka namba ya kikundi (tarakimu 10, inaanza na 7) uliyopewa na kiongozi wa kikundi.</p></div>
+        <div className="field"><label htmlFor="vk-acc">Namba ya kikundi</label>
+          <input id="vk-acc" className="input fp-big" inputMode="numeric" placeholder="7000 0000 00" value={no} onChange={(e) => setNo(e.target.value.replace(/[^\d ]/g, '').slice(0, 13))} required /></div>
+        <Alert>{!g ? err : null}</Alert>
+        <Button type="submit" busy={busy && !g} disabled={no.replace(/\D/g, '').length !== 10}>Tafuta</Button>
+      </form>
+      {g && <div className="card fp-card vk-pub">
+        <header><strong>{g.name}</strong><span className="muted">{g.typeLabel}</span></header>
+        <dl className="vk-dl">
+          <dt>Namba ya kikundi</dt><dd>{g.accountNoText}</dd>
+          <dt>Msimbo</dt><dd>{g.code}</dd>
+          {(g.district || g.region) && <><dt>Eneo</dt><dd>{[g.district, g.region].filter(Boolean).join(', ')}</dd></>}
+          <dt>Kilianzishwa</dt><dd>{date(g.createdAt)}</dd>
+          <dt>Wanachama</dt><dd><b>{g.members.total}</b> ({g.members.active} hai{g.members.pending ? `, ${g.members.pending} wanasubiri ada` : ''})</dd>
+          {g.leaders.map((l: Row) => <Fragment key={l.role}><dt>{ROLES[l.role]}</dt><dd>{l.name}</dd></Fragment>)}
+          <dt>Ada ya usajili</dt><dd>{tsh(g.joinFee)} (mara moja)</dd>
+          {freq && <><dt>Mchango</dt><dd>{freq}</dd></>}
+          {g.sharePrice && <><dt>Bei ya hisa</dt><dd>{tsh(g.sharePrice)}</dd></>}
+          <dt>Hali</dt><dd>{g.status === 'ACTIVE' ? 'Hai' : 'Kimesimamishwa'}</dd>
+        </dl>
+        <p className="fp-help">Taarifa za fedha za kikundi zinaonekana kwa wanachama tu.</p>
+        {sent && <Alert kind="ok">{sent}</Alert>}
+        {!sent && g.status === 'ACTIVE' && !join && <Button onClick={() => { setJoin(true); setErr(null); }}>Omba kujiunga na kikundi hiki</Button>}
+        {join && <form onSubmit={submit} className="vk-join">
+          <div className="field"><label htmlFor="vk-jp">Namba yako ya simu (mobile money)</label>
+            <input id="vk-jp" className="input fp-big" inputMode="tel" placeholder="07XXXXXXXX" value={phone} onChange={(e) => setPhone(e.target.value)} required /></div>
+          <div className="field"><label htmlFor="vk-jn">Jina kamili</label>
+            <input id="vk-jn" className="input" placeholder="Jina la kwanza na la mwisho" value={name} onChange={(e) => setName(e.target.value)} />
+            <small className="muted">Jina linathibitishwa kutoka usajili wa namba yako ya simu.</small></div>
+          <div className="field"><label htmlFor="vk-jx">Ujumbe kwa viongozi (hiari)</label>
+            <input id="vk-jx" className="input" maxLength={200} placeholder="Mf. Mimi ni jirani wa Mzee Juma" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          <Alert>{err}</Alert>
+          <Button type="submit" busy={busy} disabled={phone.trim().length < 9}>Tuma ombi</Button>
+          <p className="fp-help">Viongozi wakikubali, utapata SMS yenye PIN ya kuingia, kisha utalipa ada ya usajili.</p>
+        </form>}
+      </div>}
+    </div>
+  );
+}
+
+/** Viongozi: maombi ya kujiunga yaliyotumwa kwa namba ya kikundi */
+function JoinRequests({ rows, onDone }: { rows: Row[]; onDone: (m: string) => void }) {
+  const [open, setOpen] = useState<{ id: string; decision: 'APPROVE' | 'REJECT' } | null>(null);
+  const [pin, setPin] = useState(''); const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const r = await vapi<{ message: string; delivery?: { pin: string | null; error?: string | null } }>(`/join-requests/${open!.id}/decide`, { method: 'POST', body: { decision: open!.decision, pin, note: note || undefined } });
+      setOpen(null); setPin(''); setNote('');
+      onDone(r.delivery?.pin ? `${r.message}. SMS haikutumwa — mpe PIN hii mwenyewe: ${r.delivery.pin}` : r.message);
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card fp-card vk-reqs">
+      <strong>Maombi {rows.length} ya kujiunga na kikundi</strong>
+      <div className="fp-cards">{rows.map((r) => (
+        <div className="card fp-item" key={r.id}>
+          <header><strong>{r.name}</strong><span className="muted">{r.phone}</span></header>
+          <p className="muted">{r.nameVerified ? 'Jina limethibitishwa na usajili wa simu' : 'Jina limeandikwa na muombaji (halijathibitishwa)'} · {dateTime(r.createdAt)}</p>
+          {r.note && <p>“{r.note}”</p>}
+          {open?.id === r.id ? <div className="vk-decide">
+            <p><b>{open!.decision === 'APPROVE' ? `Kumsajili ${r.name} kuwa mwanachama` : `Kukataa ombi la ${r.name}`}</b></p>
+            {open!.decision === 'REJECT' && <input className="input" placeholder="Sababu (hiari) — itatumwa kwa SMS" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />}
+            <input className="input fp-pin" type="password" inputMode="numeric" maxLength={6} placeholder="PIN yako" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} />
+            <Alert>{err}</Alert>
+            <div className="vk-actions"><Button size="sm" busy={busy} disabled={pin.length < 4} onClick={go}>Thibitisha</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setOpen(null); setErr(null); }}>Ghairi</Button></div>
+          </div> : <div className="vk-actions">
+            <Button size="sm" onClick={() => { setOpen({ id: r.id, decision: 'APPROVE' }); setPin(''); setErr(null); }}>Kubali</Button>
+            <Button size="sm" variant="secondary" onClick={() => { setOpen({ id: r.id, decision: 'REJECT' }); setPin(''); setErr(null); }}>Kataa</Button>
+          </div>}
+        </div>
+      ))}</div>
+    </div>
+  );
+}
+
+const eatDay = (d = new Date()) => new Date(d.getTime() + 3 * 3600_000).toISOString().slice(0, 10);
+function presetRange(k: string): [string, string] {
+  const t = new Date(Date.now() + 3 * 3600_000);
+  const y = t.getUTCFullYear(), m = t.getUTCMonth();
+  const iso = (yy: number, mm: number, dd: number) => new Date(Date.UTC(yy, mm, dd)).toISOString().slice(0, 10);
+  if (k === 'last') return [iso(y, m - 1, 1), iso(y, m, 0)];
+  if (k === 'q') return [iso(y, m - 2, 1), eatDay()];
+  if (k === 'year') return [iso(y, 0, 1), eatDay()];
+  if (k === 'all') return [iso(y - 2, m, t.getUTCDate() + 1), eatDay()];
+  return [iso(y, m, 1), eatDay()];
+}
+
+/** Taarifa (statement) ya kikundi au ya mwanachama kwa tarehe maalum — inachapishwa / kuhifadhiwa kama PDF */
+function Statement({ g, mine, members, memberId, onClose }: { g: Row; mine: Row; members: Row[]; memberId: string | null; onClose: () => void }) {
+  const [who, setWho] = useState<string>(memberId ?? (mine.status === 'ACTIVE' ? 'GROUP' : mine.memberId));
+  const [preset, setPreset] = useState('month');
+  const [[from, to], setRange] = useState<[string, string]>(presetRange('month'));
+  const [d, setD] = useState<Row | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    setD(null); setErr(null);
+    if (!from || !to) return;
+    vapi<Row>(`/groups/${g.id}/statement?from=${from}&to=${to}${who !== 'GROUP' ? `&memberId=${who}` : ''}`).then(setD).catch((e) => setErr((e as Error).message));
+  }, [g.id, who, from, to]);
+  useEffect(() => {
+    const t = document.title;
+    document.title = `Taarifa ${g.code} ${from} hadi ${to}`;
+    return () => { document.title = t; };
+  }, [g.code, from, to]);
+  const choices = mine.leader ? members.filter((m) => m.status !== 'LEFT') : members.filter((m) => m.id === mine.memberId);
+  return (
+    <div className="vk-report-wrap">
+      <div className="no-print vk-report-bar">
+        <Button variant="ghost" onClick={onClose}>← Rudi</Button>
+        <select className="input" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Taarifa ya">
+          {mine.status === 'ACTIVE' && <option value="GROUP">Kikundi chote</option>}
+          {choices.map((m) => <option key={m.id} value={m.id}>{m.id === mine.memberId ? `Yangu — ${m.name}` : `${m.name} (${m.memberNo})`}</option>)}
+        </select>
+        <select className="input" value={preset} onChange={(e) => { setPreset(e.target.value); if (e.target.value !== 'custom') setRange(presetRange(e.target.value)); }} aria-label="Kipindi">
+          <option value="month">Mwezi huu</option><option value="last">Mwezi uliopita</option><option value="q">Miezi 3 iliyopita</option><option value="year">Mwaka huu</option><option value="all">Miaka 2 iliyopita</option><option value="custom">Chagua tarehe…</option>
+        </select>
+        {preset === 'custom' && <>
+          <input className="input" type="date" value={from} max={to} onChange={(e) => setRange([e.target.value, to])} aria-label="Kuanzia" />
+          <input className="input" type="date" value={to} min={from} max={eatDay()} onChange={(e) => setRange([from, e.target.value])} aria-label="Hadi" />
+        </>}
+        <Button onClick={() => window.print()} disabled={!d}>Pakua PDF / Chapisha</Button>
+      </div>
+      {err && <Alert>{err}</Alert>}
+      {!d && !err && <Loading />}
+      {d && <article className="vk-report">
+        <header className="vk-rep-head">
+          <div><LogoMark size={34} /></div>
+          <div><small>COOPLINK VIKUNDI · {d.scope === 'GROUP' ? 'TAARIFA YA KIKUNDI' : 'TAARIFA YA MWANACHAMA'}</small><h1>{d.scope === 'GROUP' ? d.group.name : d.member.name}</h1>
+            <p>{d.scope === 'GROUP' ? `Namba ya kikundi ${d.group.accountNo} · ${d.group.code}` : `${d.member.memberNo} · ${ROLES[d.member.role]} · ${d.group.name} (${d.group.accountNo})`}</p>
+            <p>Kipindi: <b>{date(d.from)}</b> hadi <b>{date(d.to)}</b></p></div>
+          <div className="vk-rep-meta">Imetolewa: {dateTime(d.generatedAt)}<br />Na: {mine.memberNo}</div>
+        </header>
+        {d.scope === 'GROUP' ? <>
+          <section className="vk-rep-kpis">
+            <div><span>Salio la mwanzo</span><strong>{tsh(d.opening)}</strong></div>
+            <div><span>Mapato</span><strong>{tsh(d.totalIn)}</strong></div>
+            <div><span>Matumizi</span><strong>{tsh(d.totalOut)}</strong></div>
+            <div><span>Salio la mwisho</span><strong>{tsh(d.closing)}</strong></div>
+          </section>
+          {(d.summary as Row[]).length > 0 && <section><h2>Muhtasari kwa aina</h2>
+            <table className="vk-rep-table"><thead><tr><th>Aina</th><th className="num">Idadi</th><th className="num">Mapato</th><th className="num">Matumizi</th></tr></thead>
+              <tbody>{(d.summary as Row[]).map((r) => <tr key={r.type}><td>{r.label}</td><td className="num">{r.count}</td><td className="num">{Number(r.in) ? tsh(r.in) : '-'}</td><td className="num">{Number(r.out) ? tsh(r.out) : '-'}</td></tr>)}</tbody>
+              <tfoot><tr><td colSpan={2}>Jumla</td><td className="num">{tsh(d.totalIn)}</td><td className="num">{tsh(d.totalOut)}</td></tr></tfoot></table></section>}
+          <section><h2>Miamala ({(d.lines as Row[]).length})</h2>
+            {(d.lines as Row[]).length === 0 ? <p className="muted">Hakuna miamala katika kipindi hiki.</p> :
+            <table className="vk-rep-table vk-stmt"><thead><tr><th>Tarehe</th><th>Maelezo</th><th>Kumbukumbu</th><th className="num">Mapato</th><th className="num">Matumizi</th><th className="num">Salio</th></tr></thead>
+              <tbody>
+                <tr className="vk-open"><td>{date(d.from)}</td><td colSpan={4}>Salio la mwanzo</td><td className="num">{tsh(d.opening)}</td></tr>
+                {(d.lines as Row[]).map((l, i) => <tr key={i}><td>{dateTime(l.at)}</td><td>{l.label}{l.who ? ` — ${l.who}` : ''}{l.detail ? ` (${l.detail})` : ''}</td><td>{l.ref ?? '-'}</td>
+                  <td className="num">{Number(l.in) ? tsh(l.in) : ''}</td><td className="num">{Number(l.out) ? tsh(l.out) : ''}</td><td className="num">{tsh(l.balance)}</td></tr>)}
+              </tbody>
+              <tfoot><tr><td colSpan={3}>Salio la mwisho</td><td className="num">{tsh(d.totalIn)}</td><td className="num">{tsh(d.totalOut)}</td><td className="num">{tsh(d.closing)}</td></tr></tfoot></table>}
+            {d.truncated && <p className="vk-rep-note">Miamala ni mingi — chagua kipindi kifupi kuona yote.</p>}
+            <p className="vk-rep-note">Ada ya usajili ni ya CoopLink, haimo kwenye fedha za kikundi. Fedha ambazo bado hazijatolewa (zimeidhinishwa tu) hazijaingizwa.</p></section>
+        </> : <>
+          <section className="vk-rep-kpis">
+            <div><span>Alicholipa</span><strong>{tsh(d.totalPaid)}</strong></div>
+            <div><span>Alichopokea</span><strong>{tsh(d.totalReceived)}</strong></div>
+            <div><span>Miamala</span><strong>{(d.lines as Row[]).length}</strong></div>
+          </section>
+          <section><h2>Miamala</h2>
+            {(d.lines as Row[]).length === 0 ? <p className="muted">Hakuna miamala katika kipindi hiki.</p> :
+            <table className="vk-rep-table vk-stmt"><thead><tr><th>Tarehe</th><th>Maelezo</th><th>Kumbukumbu</th><th className="num">Amelipa</th><th className="num">Amepokea</th></tr></thead>
+              <tbody>{(d.lines as Row[]).map((l, i) => <tr key={i}><td>{dateTime(l.at)}</td><td>{l.label}{l.detail ? ` (${l.detail})` : ''}</td><td>{l.ref ?? '-'}</td>
+                <td className="num">{Number(l.paid) ? tsh(l.paid) : ''}</td><td className="num">{Number(l.received) ? tsh(l.received) : ''}</td></tr>)}</tbody>
+              <tfoot><tr><td colSpan={3}>Jumla</td><td className="num">{tsh(d.totalPaid)}</td><td className="num">{tsh(d.totalReceived)}</td></tr></tfoot></table>}
+          </section>
+        </>}
+        <footer className="vk-rep-foot"><div>Sahihi ya Mwenyekiti: ______________________</div><div>Sahihi ya Mweka hazina: ______________________</div>
+          <small>Taarifa hii imetolewa na mfumo wa CoopLink. Inatokana na malipo yaliyothibitishwa kwa simu na matumizi yaliyotolewa.</small></footer>
+      </article>}
+    </div>
+  );
+}
+
+const PAY_ST: Record<string, string> = { ACTIVE: 'Hai', PENDING_FEE: 'Hajalipa ada ya usajili', LEFT: 'Ameondoka' };
+/** Taarifa za kina za mwanachama mmoja */
+function MemberDetail({ gid, id, vicoba, onClose, onStatement }: { gid: string; id: string; vicoba: boolean; onClose: () => void; onStatement: (id: string) => void }) {
+  const [d, setD] = useState<Row | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { vapi<Row>(`/groups/${gid}/members/${id}`).then(setD).catch((e) => setErr((e as Error).message)); }, [gid, id]);
+  if (err) return <div className="card fp-card"><Alert>{err}</Alert><Button variant="secondary" onClick={onClose}>← Rudi</Button></div>;
+  if (!d) return <Loading />;
+  const m = d.member, k = d.totals.kinds as Record<string, Row>;
+  const months = d.months as Row[];
+  const maxM = Math.max(1, ...months.map((x) => Number(x.total)));
+  const unpaid = (d.fines as Row[]).filter((f) => f.status === 'UNPAID');
+  return (
+    <div className="fp-home">
+      <section className="fp-hello">
+        <div><button type="button" className="vk-link" onClick={onClose}>← Wanachama</button></div>
+        <small>{m.memberNo} · {ROLES[m.role]}</small>
+        <h1>{m.name}</h1>
+        <p className="muted">{m.phone} · {PAY_ST[m.status] ?? m.status}</p>
+      </section>
+      <div className="card fp-card">
+        <dl className="vk-dl">
+          <dt>Alisajiliwa</dt><dd>{date(m.registeredAt)}{m.addedBy ? ` na ${m.addedBy}` : ''}</dd>
+          <dt>Alilipa ada / kuanza</dt><dd>{m.joinedAt ? date(m.joinedAt) : '—'}</dd>
+          {m.leftAt && <><dt>Aliondoka</dt><dd>{date(m.leftAt)}</dd></>}
+          <dt>Fedha zake kwa kikundi</dt><dd><b>{tsh(d.totals.groupMoney)}</b></dd>
+        </dl>
+      </div>
+      <div className="vk-mem-kpis">
+        {Object.entries(k).map(([kind, x]) => <div key={kind}><span>{x.label}</span><strong>{tsh(x.total)}</strong><small>mara {x.count}{x.last ? ` · ${date(x.last)}` : ''}</small></div>)}
+        {Object.keys(k).length === 0 && <div><span>Malipo</span><strong>Bado</strong></div>}
+      </div>
+      {months.length > 0 && <div className="card fp-card"><strong>{vicoba ? 'Hisa' : 'Michango'} kwa mwezi (miezi 12)</strong>
+        <div className="fp-list">{months.map((x) => <div className="fp-led" key={x.month}><div><span>{monthName(x.month)}</span><i className="vk-bar"><b style={{ width: `${(Number(x.total) / maxM) * 100}%` }} /></i></div><div className="fp-led-r"><strong>{tsh(x.total)}</strong></div></div>)}</div></div>}
+      {(d.fines as Row[]).length > 0 && <div className="card fp-card"><strong>Faini{unpaid.length ? ` · ${unpaid.length} hazijalipwa` : ''}</strong>
+        <div className="fp-list">{(d.fines as Row[]).map((f) => <div className="fp-led" key={f.period}><div><span>{monthName(f.period)}</span><small>{f.reason ?? ''}</small></div>
+          <div className="fp-led-r"><strong>{tsh(f.amount)}</strong><small>{f.status === 'PAID' ? `imelipwa ${f.paidAt ? date(f.paidAt) : ''}` : f.status === 'WAIVED' ? 'imefutwa' : 'haijalipwa'}</small></div></div>)}</div></div>}
+      {(d.loans as Row[]).length > 0 && <div className="card fp-card"><strong>Mikopo</strong>
+        <div className="fp-list">{(d.loans as Row[]).map((l) => <div className="fp-led" key={l.loanNo}><div><span>{l.loanNo} · {LOAN_ST[l.status] ?? l.status}</span><small>{l.disbursedAt ? `ilitolewa ${date(l.disbursedAt)}` : ''}{l.dueDate ? ` · mwisho ${date(l.dueDate)}` : ''}</small></div>
+          <div className="fp-led-r"><strong>{tsh(l.principal)}</strong><small>deni {tsh(l.outstanding)}</small></div></div>)}</div></div>}
+      {(d.shareouts as Row[]).length > 0 && <div className="card fp-card"><strong>Mgao</strong>
+        <div className="fp-list">{(d.shareouts as Row[]).map((s) => <div className="fp-led" key={s.cycleNo}><div><span>Mzunguko {s.cycleNo}</span><small>hisa {s.shares}{s.paidAt ? ` · ilitolewa ${date(s.paidAt)}` : ''}</small></div>
+          <div className="fp-led-r"><strong>{tsh(s.payout)}</strong></div></div>)}</div></div>}
+      <div className="card fp-card"><strong>Malipo ya karibuni</strong>
+        {(d.payments as Row[]).length === 0 ? <p className="muted">Bado hakuna malipo.</p> :
+        <div className="fp-list">{(d.payments as Row[]).slice(0, 30).map((p, i) => <div className="fp-led" key={i}><div><span>{p.label}{p.shares ? ` (hisa ${p.shares})` : ''}</span><small>{dateTime(p.at)}{p.receiptNo ? ` · ${p.receiptNo}` : ''}{p.payer ? ` · amelipiwa na ${p.payer}` : ''}</small></div>
+          <div className="fp-led-r"><strong>{tsh(p.amount)}</strong></div></div>)}</div>}
+      </div>
+      <div className="vk-actions"><Button onClick={() => onStatement(m.id)}>Taarifa (statement) ya {m.name.split(' ')[0]}</Button></div>
     </div>
   );
 }

@@ -2083,6 +2083,26 @@ export const vikundiPayouts = pgTable('vikundi_payouts', {
   uniqueIndex('vikundi_payouts_one_live').on(t.purpose, t.refId, sql`coalesce(${t.lineMemberId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`status <> 'FAILED'`)]);
 
 /** VICOBA: mgao wa mwisho wa mzunguko — Mwenyekiti anaanzisha, viongozi wanaidhinisha, CoopLink inalipa kila mwanachama. */
+/**
+ * v2.18: ombi la kujiunga kwa NAMBA YA KIKUNDI (akaunti namba). Mtu yeyote anaweza kuomba; viongozi wanaidhinisha kwa PIN,
+ * kisha anasajiliwa kama mwanachama wa kawaida (ada ya usajili na PIN kwa SMS). Ombi moja tu linalosubiri kwa namba/kikundi.
+ */
+export const vikundiJoinRequests = pgTable('vikundi_join_requests', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  phone: text().notNull(),            // 2557XXXXXXXX
+  name: text().notNull(),             // jina kutoka usajili wa mobile money (au alilochapa, huduma ikiwa haipatikani)
+  nameVerified: boolean().notNull().default(false),
+  note: text(),
+  status: text().notNull().default('PENDING'), // PENDING | APPROVED | REJECTED
+  decidedByMemberId: uuid(),
+  decidedAt: timestamp({ withTimezone: true }),
+  decisionNote: text(),
+  memberId: uuid(),                   // mwanachama aliyesajiliwa (APPROVED)
+  ip: text(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex('vikundi_join_one_pending').on(t.groupId, t.phone).where(sql`status = 'PENDING'`), index().on(t.groupId, t.status)]);
+
 export const vikundiShareouts = pgTable('vikundi_shareouts', {
   id: id(),
   groupId: uuid().notNull().references(() => vikundiGroups.id),

@@ -61,7 +61,7 @@ export function OwnerVikundi() {
               <thead><tr><th>Kikundi</th><th>Aina</th><th className="num">Wanachama</th><th className="num">Michango</th><th className="num">Msaada uliotolewa</th><th>Hali</th><th /></tr></thead>
               <tbody>{d.data.groups.map((g) => (
                 <tr key={g.id}>
-                  <td><Link to={`/owner/vikundi/${g.id}`}><strong>{g.name}</strong></Link><div className="muted" style={{ fontSize: 12 }}>{g.code}{g.district ? ` · ${g.district}` : ''}</div></td>
+                  <td><Link to={`/owner/vikundi/${g.id}`}><strong>{g.name}</strong></Link><div className="muted" style={{ fontSize: 12 }}>{g.code}{g.accountNo ? ` · namba ${g.accountNo}` : ''}{g.district ? ` · ${g.district}` : ''}</div></td>
                   <td>{TYPES[g.type] ?? g.type}</td>
                   <td className="num">{g.active}{g.pendingFee > 0 && <div className="muted" style={{ fontSize: 12 }}>+{g.pendingFee} hawajalipa ada</div>}</td>
                   <td className="num">{money(g.collected)}</td>
@@ -384,7 +384,7 @@ export function OwnerVikundiDetail() {
   const { group: g, members, balance: b, payments, expenses, vicoba: v } = d.data;
   return (
     <div className="stack">
-      <PageHead title={g.name} sub={<>{g.code} · {TYPES[g.type] ?? g.type} · ada ya usajili {money(g.joinFee)} · imefunguliwa {date(g.createdAt)}</>}>
+      <PageHead title={g.name} sub={<>{g.code}{g.accountNo ? ` · namba ya kikundi ${g.accountNo}` : ''} · {TYPES[g.type] ?? g.type} · ada ya usajili {money(g.joinFee)} · imefunguliwa {date(g.createdAt)}</>}>
         <Link className="btn btn-secondary" to="/owner/vikundi">← Vikundi</Link>
         {has('vikundi.manage') && <Button variant="secondary" onClick={() => setAdd(true)}>+ Mwanachama</Button>}
         {has('vikundi.manage') && <Button variant={g.status === 'ACTIVE' ? 'danger' : 'primary'} onClick={() => setStatus(true)}>{g.status === 'ACTIVE' ? 'Simamisha' : 'Washa tena'}</Button>}
