@@ -1924,6 +1924,19 @@ export const vikundiGroups = pgTable('vikundi_groups', {
   contributionFrequency: text().notNull().default('MONTHLY'), // WEEKLY | MONTHLY | ANY
   approvalsRequired: integer().notNull().default(1), // viongozi wangapi (zaidi ya aliyeomba) waidhinishe matumizi
   joinFee: money().notNull(),         // ada ya usajili ya kila mwanachama wakati kikundi kinafunguliwa (mf. 1240)
+  // ---- VICOBA TWIGA (type = VICOBA): hisa, mfuko wa jamii, mikopo na mgao ----
+  sharePrice: money(),                // bei ya hisa moja (TSh)
+  maxSharesWeek: integer().notNull().default(5), // hisa za juu kwa wiki kwa mwanachama
+  socialFundAmount: money(),          // mchango wa mfuko wa jamii kwa wiki (hiari)
+  loanMultiplier: integer().notNull().default(3), // mkopo hadi mara hii ya akiba ya hisa
+  loanInterestPct: money(),           // riba kwa mwezi (%), mf. 10
+  loanMaxMonths: integer().notNull().default(3),
+  cycleNo: integer().notNull().default(1), // mzunguko wa sasa (unaongezeka mgao ukiidhinishwa)
+  cycleStartedAt: timestamp({ withTimezone: true }),
+  fineDueDay: integer(),              // kanuni ya faini: mchango wa mwezi ulipwe kufikia tarehe hii (1-28) ya kila mwezi
+  fineAmount: money(),                // kiasi cha faini kwa kuchelewa (kimekubaliwa na wanachama, kinawekwa na Mwenyekiti)
+  fineSetAt: timestamp({ withTimezone: true }),
+  fineSetByMemberId: uuid(),
   status: text().notNull().default('ACTIVE'), // ACTIVE | SUSPENDED
   statusReason: text(),
   createdById: uuid().references(() => users.id),
@@ -1984,8 +1997,153 @@ export const vikundiPayments = pgTable('vikundi_payments', {
   receiptNo: text().unique(),         // VKR-000001 — inatolewa malipo yakifanikiwa tu
   note: text(),
   createdByMemberId: uuid(),
+  fineId: uuid(),                     // kind = FINE: faini inayolipwa
+  shares: integer(),                  // kind = SHARES: idadi ya hisa
+  loanId: uuid(),                     // kind = LOAN_REPAY: mkopo unaorejeshwa
+  cycleNo: integer(),                 // VICOBA: mzunguko ambao malipo yalifanyika
+  /** v2.19: kind = CONTRIBUTION — sehemu ya kiasi iliyolipa faini ambazo hazikuwa zimelipwa (zinajiongeza moja kwa moja) */
+  finesAmount: money(),
+  fineIds: jsonb().$type<string[]>(),
   createdAt: createdAt(),
 }, (t) => [index().on(t.groupId, t.status), index().on(t.memberId)]);
+
+/** Faini za kuchelewa kulipa mchango wa mwezi: Mwenyekiti anaziweka; mwanachama analipa kwa simu (fedha za kikundi). */
+export const vikundiFines = pgTable('vikundi_fines', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  memberId: uuid().notNull().references(() => vikundiMembers.id),
+  period: text().notNull(),           // YYYY-MM: mwezi ambao mchango ulichelewa
+  amount: money().notNull(),
+  reason: text(),
+  status: text().notNull().default('UNPAID'), // UNPAID | PAID | WAIVED
+  imposedByMemberId: uuid().notNull(),
+  paidPaymentId: uuid(),
+  paidAt: timestamp({ withTimezone: true }),
+  waivedByMemberId: uuid(),
+  waivedAt: timestamp({ withTimezone: true }),
+  waiveReason: text(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex().on(t.memberId, t.period), index().on(t.groupId, t.status)]);
+
+/** VICOBA: mikopo ya wanachama — viongozi wanaidhinisha, CoopLink inatuma fedha, mwanachama anarejesha kwa simu. Riba ni ya kawaida (flat) kwa mwezi. */
+export const vikundiLoans = pgTable('vikundi_loans', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  memberId: uuid().notNull().references(() => vikundiMembers.id),
+  loanNo: text().notNull().unique(),  // VKL-000001
+  cycleNo: integer().notNull(),
+  principal: money().notNull(),
+  interestPct: money().notNull(),     // % kwa mwezi wakati wa kuomba
+  months: integer().notNull(),
+  interest: money().notNull(),        // principal * pct * months / 100
+  totalDue: money().notNull(),
+  paid: money().notNull().default('0'),
+  reason: text().notNull(),
+  payoutPhone: text().notNull(),
+  status: text().notNull().default('PENDING_APPROVAL'), // PENDING_APPROVAL | APPROVED | DISBURSED | REPAID | REJECTED | CANCELLED
+  decisions: jsonb().notNull().default([]),
+  approvedAt: timestamp({ withTimezone: true }),
+  disbursedAt: timestamp({ withTimezone: true }),
+  disbursedRef: text(),
+  disbursedMethod: text(),
+  disbursedByUserId: uuid(),
+  dueDate: timestamp({ withTimezone: true }),
+  repaidAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index().on(t.groupId, t.status), index().on(t.memberId)]);
+
+/**
+ * Malipo yanayotumwa na mfumo wenyewe kupitia TeePay (disbursements) baada ya viongozi kuidhinisha:
+ * msaada (EXPENSE), mkopo wa VICOBA (LOAN) au mgao wa mwanachama (SHAREOUT). Yanawekwa "Imelipwa" TU TeePay ikithibitisha.
+ */
+export const vikundiPayouts = pgTable('vikundi_payouts', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  purpose: text().notNull(),          // EXPENSE | LOAN | SHAREOUT
+  refId: uuid().notNull(),            // expense / loan / shareout id
+  lineMemberId: uuid(),               // SHAREOUT: mwanachama wa mstari huo
+  name: text().notNull(),
+  phone: text().notNull(),
+  amount: money().notNull(),          // kinachomfikia mpokeaji
+  fee: money(),                       // ada ya TeePay (kutoka kwenye quote)
+  total: money(),                     // kinachotoka kwenye salio la TeePay
+  feeFrom: text().notNull().default('COOPLINK'), // COOPLINK | BENEFICIARY
+  provider: text().notNull().default('TEEPAY'),
+  quoteId: text(),
+  idempotencyKey: text().notNull().unique(),
+  reference: text(),                  // public_reference ya TeePay
+  status: text().notNull().default('QUOTING'), // QUOTING | SENDING | PENDING | UNKNOWN | SUCCEEDED | FAILED
+  statusDetail: text(),
+  lastError: text(),
+  trigger: text().notNull().default('AUTO'), // AUTO | USER
+  userId: uuid(),
+  lastSyncedAt: timestamp({ withTimezone: true }),
+  completedAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index().on(t.status), index().on(t.purpose, t.refId),
+  // malipo mamoja tu yanayoendelea/yaliyofanikiwa kwa kitu kimoja (hakuna kutuma mara mbili)
+  uniqueIndex('vikundi_payouts_one_live').on(t.purpose, t.refId, sql`coalesce(${t.lineMemberId}, '00000000-0000-0000-0000-000000000000'::uuid)`).where(sql`status <> 'FAILED'`)]);
+
+/** VICOBA: mgao wa mwisho wa mzunguko — Mwenyekiti anaanzisha, viongozi wanaidhinisha, CoopLink inalipa kila mwanachama. */
+/**
+ * v2.20: MAOMBI YA MSAADA kutoka kwa viongozi wa kikundi kwenda CoopLink (kubadilisha namba ya mjumbe, kiongozi, PIN, malipo...).
+ * Wafanyakazi wa CoopLink wanajibu na kutatua; mazungumzo yote yanahifadhiwa kwenye `messages`.
+ */
+export const vikundiHelpRequests = pgTable('vikundi_help_requests', {
+  id: id(),
+  requestNo: integer().generatedAlwaysAsIdentity({ startWith: 1001 }),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  createdByMemberId: uuid().notNull(),
+  category: text().notNull(),         // CHANGE_PHONE | CHANGE_LEADER | PIN | PAYMENT | SMS | MEMBER | OTHER
+  details: text().notNull(),
+  targetMemberId: uuid(),             // mjumbe anayehusika (mf. kubadilisha namba)
+  newPhone: text(),                   // CHANGE_PHONE: namba mpya (2557XXXXXXXX)
+  newPhoneName: text(),               // jina la mwenye namba mpya (usajili wa mobile money)
+  status: text().notNull().default('OPEN'), // OPEN | IN_PROGRESS | RESOLVED | REJECTED
+  messages: jsonb().$type<{ from: 'GROUP' | 'COOPLINK'; name: string; text: string; at: string }[]>().notNull().default([]),
+  handledById: uuid(),
+  resolvedAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [uniqueIndex().on(t.requestNo), index().on(t.groupId, t.status), index().on(t.status)]);
+
+/**
+ * v2.18: ombi la kujiunga kwa NAMBA YA KIKUNDI (akaunti namba). Mtu yeyote anaweza kuomba; viongozi wanaidhinisha kwa PIN,
+ * kisha anasajiliwa kama mwanachama wa kawaida (ada ya usajili na PIN kwa SMS). Ombi moja tu linalosubiri kwa namba/kikundi.
+ */
+export const vikundiJoinRequests = pgTable('vikundi_join_requests', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  phone: text().notNull(),            // 2557XXXXXXXX
+  name: text().notNull(),             // jina kutoka usajili wa mobile money (au alilochapa, huduma ikiwa haipatikani)
+  nameVerified: boolean().notNull().default(false),
+  note: text(),
+  status: text().notNull().default('PENDING'), // PENDING | APPROVED | REJECTED
+  decidedByMemberId: uuid(),
+  decidedAt: timestamp({ withTimezone: true }),
+  decisionNote: text(),
+  memberId: uuid(),                   // mwanachama aliyesajiliwa (APPROVED)
+  ip: text(),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex('vikundi_join_one_pending').on(t.groupId, t.phone).where(sql`status = 'PENDING'`), index().on(t.groupId, t.status)]);
+
+export const vikundiShareouts = pgTable('vikundi_shareouts', {
+  id: id(),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  cycleNo: integer().notNull(),
+  status: text().notNull().default('PENDING_APPROVAL'), // PENDING_APPROVAL | APPROVED | PAID | REJECTED | CANCELLED
+  decisions: jsonb().notNull().default([]),
+  requestedByMemberId: uuid().notNull(),
+  totalShares: integer(),
+  fund: money(),                      // mfuko wa mikopo uliogawanywa
+  savings: money(),                   // thamani ya hisa zote
+  profit: money(),                    // faida (riba + faini)
+  lines: jsonb(),                     // [{ memberId, memberNo, name, phone, shares, savings, profit, payout, paidAt, paidRef }]
+  approvedAt: timestamp({ withTimezone: true }),
+  paidAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [index().on(t.groupId, t.status), uniqueIndex().on(t.groupId, t.cycleNo).where(sql`status in ('PENDING_APPROVAL', 'APPROVED', 'PAID')`)]);
 
 /** Matumizi / msaada: kiongozi anaomba, viongozi wengine wanaidhinisha, CoopLink inalipa na kuweka kumbukumbu. */
 export const vikundiExpenses = pgTable('vikundi_expenses', {
@@ -1995,7 +2153,9 @@ export const vikundiExpenses = pgTable('vikundi_expenses', {
   category: text().notNull(),         // MSIBA | UGONJWA | DHARURA | MAENDELEO | SHEREHE | MENGINEYO
   beneficiaryMemberId: uuid().references(() => vikundiMembers.id),
   beneficiaryName: text().notNull(),
-  payoutPhone: text().notNull(),      // simu itakayopokea fedha
+  payoutPhone: text().notNull(),
+  payoutName: text(),                 // jina lililosajiliwa kwenye mobile money kwa namba ya kupokea (Name Lookup) — viongozi wanaliona kabla ya kuidhinisha
+     // simu itakayopokea fedha
   amount: money().notNull(),
   reason: text().notNull(),
   status: text().notNull().default('PENDING_APPROVAL'), // PENDING_APPROVAL | APPROVED | PAID | REJECTED | CANCELLED

@@ -12,6 +12,7 @@ import { db, schema } from '../db';
 import { ah } from '../lib/http';
 import { getSetting } from '../lib/settings';
 import { teepayConfig, verifyWebhookSignature } from '../lib/teepay';
+import { syncAblinerPayoutWebhook, syncPayoutByReference } from '../lib/vikundi-payout';
 import { syncAblinerWebhook, syncMobilePayment } from '../lib/fees';
 import { ablinerConfig, verifyAblinerSignature } from '../lib/abliner';
 import { hashStatementToken, STATEMENT_TOKEN_RE } from '../lib/statement-links';
@@ -97,6 +98,8 @@ publicRouter.post('/teepay/webhook', ah(async (req, res) => {
     if (mp) await syncMobilePayment(mp.id); // ikishindwa -> 500 -> TeePay itarudia baadaye
     else await syncVikundiByReference(String(ref)); // v2.11: malipo ya COOPLINK VIKUNDI
   }
+  // v2.16: pesa zilizotumwa na mfumo (msaada, mikopo, mgao wa vikundi) — hali inasomwa tena kutoka TeePay
+  if (type.startsWith('payout.') && ref) await syncPayoutByReference(String(ref));
   await db.insert(schema.teepayEvents).values({ id: eventId, type: type || 'unknown', payload: req.body ?? {} }).onConflictDoNothing();
   res.json({ ok: true });
 }));
@@ -117,7 +120,10 @@ publicRouter.post('/abliner/webhook', ah(async (req, res) => {
   const [seen] = await db.select({ id: schema.teepayEvents.id }).from(schema.teepayEvents).where(eq(schema.teepayEvents.id, eventId));
   if (seen) return res.json({ ok: true, duplicate: true });
   const type = String(req.body?.event ?? req.body?.type ?? '');
-  if (type.startsWith('transaction.') && !(await syncAblinerWebhook(req.body?.data))) await syncVikundiAbliner(req.body?.data); // ikishindwa -> 500 -> Abliner wanarudia
+  if (type.startsWith('withdrawal.')) await syncAblinerPayoutWebhook(req.body?.data); // v2.17: malipo ya vikundi yaliyotumwa kupitia Abliner
+  else if (type.startsWith('transaction.') && !(await syncAblinerWebhook(req.body?.data)) && !(await syncVikundiAbliner(req.body?.data))) {
+    await syncAblinerPayoutWebhook(req.body?.data); // ikishindwa -> 500 -> Abliner wanarudia
+  }
   await db.insert(schema.teepayEvents).values({ id: eventId, type: type || 'unknown', payload: req.body ?? {} }).onConflictDoNothing();
   res.json({ ok: true });
 }));

@@ -101,6 +101,17 @@ const MARKERS: Record<string, string[]> = {
   '0017_rebrand_dukalangu': [
     "select not exists (select 1 from platform_settings where key = 'business.profile' and upper(trim(value->>'companyName')) in ('NAYA GROUP', 'NAYA'))",
   ],
+  '0053_vikundi_help': ["select to_regclass('public.vikundi_help_requests') is not null"],
+  '0052_payment_fines': ["select exists(select 1 from information_schema.columns where table_name='vikundi_payments' and column_name='fines_amount')"],
+  '0051_vikundi_join_requests': ["select to_regclass('public.vikundi_join_requests') is not null"],
+  '0050_expense_payout_name': ["select exists (select 1 from information_schema.columns where table_name = 'vikundi_expenses' and column_name = 'payout_name')"],
+  '0049_vikundi_payouts': ["select to_regclass('public.vikundi_payouts') is not null"],
+  '0048_vicoba': [
+    "select to_regclass('public.vikundi_shareouts') is not null and exists (select 1 from information_schema.columns where table_name = 'vikundi_payments' and column_name = 'loan_id') and not exists (select 1 from vikundi_groups where type not in ('FRIENDS_FAMILY', 'VICOBA'))",
+  ],
+  '0047_vikundi_fines': [
+    "select exists (select 1 from information_schema.columns where table_name = 'vikundi_payments' and column_name = 'fine_id') and to_regclass('public.vikundi_fines') is not null",
+  ],
   '0046_vikundi': [
     "select exists (select 1 from information_schema.tables where table_name = 'vikundi_expenses')",
   ],

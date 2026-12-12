@@ -59,7 +59,7 @@ async function request<T>(method: 'GET' | 'POST', path: string, body?: unknown, 
 
 export interface DepositCreate { amount: number; method: 'mobile'; currency: 'TZS'; phone: string; reference: string }
 export interface AblinerTxn {
-  id: string; type?: string; status: string; amount?: number; amount_cents?: number; currency?: string;
+  id: string; type?: string; status: string; recipient?: string; amount?: number; amount_cents?: number; currency?: string;
   reference?: string; customer_reference?: string; provider_reference?: string; method?: string; message?: string;
 }
 const unwrap = <T>(j: any): T => (j && typeof j === 'object' && 'data' in j ? j.data : j) as T;
@@ -70,12 +70,66 @@ export async function createDeposit(body: DepositCreate, idempotencyKey: string)
   return { status: r.status, data: unwrap<AblinerTxn>(r.data) };
 }
 
-/** Tafuta muamala kwa Idempotency-Key (Abliner hawana endpoint ya hali moja kwa moja). */
-export async function findDeposit(idempotencyKey: string): Promise<AblinerTxn | null> {
-  const r = await request<unknown>('GET', `/transactions?limit=5&idempotency_key=${encodeURIComponent(idempotencyKey)}`);
+/** Tafuta muamala kwa kichujio (kama ilivyokuwa kwa deposits). */
+async function findTransaction(filter: 'idempotency_key', value: string): Promise<AblinerTxn | null> {
+  const r = await request<unknown>('GET', `/transactions?limit=5&${filter}=${encodeURIComponent(value)}`);
   const d = unwrap<unknown>(r.data);
   const list = (Array.isArray(d) ? d : Array.isArray((d as any)?.transactions) ? (d as any).transactions : Array.isArray((d as any)?.items) ? (d as any).items : []) as AblinerTxn[];
+  // kichujio kisipotumika na Abliner, hakikisha muamala uliorudishwa ndio wenyewe
   return list[0] ?? null;
+}
+
+/** Tafuta muamala kwa Idempotency-Key (Abliner hawana endpoint ya hali moja kwa moja). */
+export async function findDeposit(idempotencyKey: string): Promise<AblinerTxn | null> {
+  return findTransaction('idempotency_key', idempotencyKey);
+}
+
+// ---------------------------------------------------------------------
+//  KUTUMA PESA (Disbursements / withdrawals) — v2.17
+//  Pesa zinatoka kwenye salio la Abliner (TZS). Kiasi ni shilingi kamili; kiwango cha chini TSh 5,000.
+// ---------------------------------------------------------------------
+export const ABLINER_MIN_PAYOUT = 5000;
+
+/** Salio la TZS la akaunti ya Abliner (kwa wafanyakazi wa CoopLink TU — halionyeshwi kwa vikundi). */
+export async function ablinerBalance(): Promise<number> {
+  const r = await request<unknown>('GET', '/balance');
+  const d = unwrap<{ balance?: number; balances?: Record<string, number> }>(r.data);
+  const v = d?.balances?.TZS ?? d?.balance;
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new AblinerError(502, 'bad_response', 'Abliner haikurudisha salio');
+  return v;
+}
+
+/** Bei ya kutuma (haisogezi pesa): kiasi, ada, na jumla itakayokatwa kwenye salio. */
+export async function previewWithdrawal(amount: number) {
+  const r = await request<unknown>('GET', `/withdrawals/preview?method=mobile&amount=${encodeURIComponent(String(amount))}`);
+  const d = unwrap<{ amount_tzs?: number; fee_tzs?: number; total_debited_tzs?: number }>(r.data);
+  if (typeof d?.amount_tzs !== 'number' || typeof d?.fee_tzs !== 'number' || typeof d?.total_debited_tzs !== 'number') {
+    throw new AblinerError(502, 'bad_response', 'Abliner haikurudisha bei ya kutuma');
+  }
+  return { amount: d.amount_tzs, fee: d.fee_tzs, total: d.total_debited_tzs };
+}
+
+/** Tuma pesa kwa simu. reference = kitambulisho chetu cha kudumu (hutumika kutafuta muamala tena). */
+export async function createWithdrawal(body: { amount: number; recipient: string; reference: string }, idempotencyKey: string) {
+  const r = await request<unknown>('POST', '/withdrawals', { amount: body.amount, method: 'mobile', currency: 'TZS', recipient: body.recipient, reference: body.reference },
+    { 'Idempotency-Key': idempotencyKey });
+  return { status: r.status, data: unwrap<AblinerTxn>(r.data) };
+}
+
+/** Tafuta muamala wa kutuma: kwa id ya Abliner kama tunayo, vinginevyo kwa key / reference yetu. */
+//  ULINZI: muamala unakubaliwa TU ukiwa wenyewe hasa (id ileile, au reference yetu ileile) — kichujio kikipuuzwa na
+//  Abliner na kurudisha miamala mingine, hatuchukui muamala usiohusika.
+export async function findWithdrawal(o: { id?: string | null; key: string }): Promise<AblinerTxn | null> {
+  const mine = (t: AblinerTxn) => (o.id && t.id === o.id) || t.reference === o.key || t.customer_reference === o.key;
+  for (const [f, v] of [['id', o.id], ['idempotency_key', o.key], ['customer_reference', o.key]] as const) {
+    if (!v) continue;
+    const r = await request<unknown>('GET', `/transactions?limit=5&${f}=${encodeURIComponent(v)}`);
+    const d = unwrap<unknown>(r.data);
+    const list = (Array.isArray(d) ? d : Array.isArray((d as any)?.transactions) ? (d as any).transactions : Array.isArray((d as any)?.items) ? (d as any).items : []) as AblinerTxn[];
+    const t = list.find(mine);
+    if (t) return t;
+  }
+  return null;
 }
 
 /** Hali ya Abliner -> hali yetu */

@@ -84,3 +84,23 @@ export interface Collection {
 export const createCollection = (body: CollectionCreate, idempotencyKey: string) =>
   request<Collection>('POST', '/v1/collections', body, idempotencyKey);
 export const getCollection = (reference: string) => request<Collection>('GET', `/v1/collections/${encodeURIComponent(reference)}`);
+
+
+// ---------------------------------------------------------------------
+//  Disbursements (kutuma pesa kwa simu) — kutoka salio la TeePay.
+//  1. quote: bei (ada) ya kutuma; haisogezi pesa; inaisha baada ya dakika 2.
+//  2. create: inatuma kwa quote_id; idempotency_key iko kwenye BODY. 202 = matokeo hayajulikani:
+//     soma tena au rudia kwa key ileile — kamwe key mpya.
+// ---------------------------------------------------------------------
+export interface TeePayCapabilities { environment: string; release_stage?: string; features?: { payouts?: boolean; disbursement_create?: boolean; disbursement_read?: boolean }; supported_countries?: string[] }
+export const getCapabilities = () => request<TeePayCapabilities>('GET', '/v1/capabilities');
+export interface DisbursementQuote { id: string; expires_at: string; currency: string; amount_minor: string; merchant_fee_minor: string; provider_fee_minor: string; total_minor: string }
+export interface Disbursement { id: string; public_reference: string; status: string; status_detail?: string; money?: { amount_minor: number; currency: string }; fee_minor?: string; total_minor?: string }
+export const quoteDisbursement = (amountMinor: number, name: string, phone: string, narration: string) =>
+  request<DisbursementQuote>('POST', '/v1/disbursements/quote', { money: { amount: amountMinor, currency: 'TZS' }, destination: { channel: 'mobile', name, phone }, narration });
+export const createDisbursement = (quoteId: string, idempotencyKey: string) =>
+  request<Disbursement>('POST', '/v1/disbursements', { quote_id: quoteId, idempotency_key: idempotencyKey });
+export const getDisbursement = (reference: string) => request<Disbursement>('GET', `/v1/disbursements/${encodeURIComponent(reference)}`);
+/** Hali ya TeePay -> hali yetu: imefika (SUCCEEDED), imeshindwa (FAILED) au bado (PENDING) */
+export const payoutStatus = (s?: string): 'SUCCEEDED' | 'FAILED' | 'PENDING' =>
+  s === 'succeeded' ? 'SUCCEEDED' : s === 'failed' || s === 'reversed' || s === 'refunded' ? 'FAILED' : 'PENDING';

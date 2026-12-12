@@ -330,6 +330,55 @@
       "when": 1796326681094,
       "tag": "0046_vikundi",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796388697481,
+      "tag": "0047_vikundi_fines",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1796813270095,
+      "tag": "0048_vicoba",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1796850737123,
+      "tag": "0049_vikundi_payouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796851445057,
+      "tag": "0050_expense_payout_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796927017760,
+      "tag": "0051_vikundi_join_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797016724317,
+      "tag": "0052_payment_fines",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797068433960,
+      "tag": "0053_vikundi_help",
+      "breakpoints": true
     }
   ]
 }

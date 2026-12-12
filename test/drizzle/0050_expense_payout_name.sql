@@ -1,0 +1,1 @@
+ALTER TABLE "vikundi_expenses" ADD COLUMN "payout_name" text;

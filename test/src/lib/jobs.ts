@@ -6,6 +6,8 @@ import { db, pool, schema } from '../db';
 import { runSubscriptionSweep } from './subscriptions';
 import { anyProvider, runFeesSweep } from './fees';
 import { runVikundiSweep } from './vikundi';
+import { runPayoutSweep } from './vikundi-payout';
+import { runAutoFines } from './vikundi';
 import { runMonitor } from './monitor';
 import { runRemindersSweep } from './reminders';
 import { runDailyDigests, runStockAlertSms } from './daily';
@@ -90,6 +92,10 @@ export function startJobs() {
   setInterval(() => { void runMonitor(); }, 5 * 60 * 1000).unref();
   // Foleni ya SMS (taarifa zilizosubiri asubuhi, zilizoshindwa kujaribiwa tena)
   setInterval(() => { void flushSms().catch((e) => console.error('[sms] foleni:', (e as Error).message)); }, 60 * 1000).unref();
+  // v2.16: malipo ya vikundi yanayotumwa kupitia TeePay ambayo matokeo yake hayajajulikana
+  setInterval(() => { void runPayoutSweep().catch((e) => console.error('[vikundi-payout] sweep:', (e as Error).message)); }, 2 * 60 * 1000).unref();
+  // v2.19: faini za moja kwa moja kwa waliopitiliza tarehe ya mchango (kila dakika 30)
+  setInterval(() => { void runAutoFines().catch((e) => console.error('[vikundi] faini:', (e as Error).message)); }, 30 * 60 * 1000).unref();
 }
 
 export const latestJobRuns = () =>
