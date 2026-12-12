@@ -2087,6 +2087,28 @@ export const vikundiPayouts = pgTable('vikundi_payouts', {
 
 /** VICOBA: mgao wa mwisho wa mzunguko — Mwenyekiti anaanzisha, viongozi wanaidhinisha, CoopLink inalipa kila mwanachama. */
 /**
+ * v2.20: MAOMBI YA MSAADA kutoka kwa viongozi wa kikundi kwenda CoopLink (kubadilisha namba ya mjumbe, kiongozi, PIN, malipo...).
+ * Wafanyakazi wa CoopLink wanajibu na kutatua; mazungumzo yote yanahifadhiwa kwenye `messages`.
+ */
+export const vikundiHelpRequests = pgTable('vikundi_help_requests', {
+  id: id(),
+  requestNo: integer().generatedAlwaysAsIdentity({ startWith: 1001 }),
+  groupId: uuid().notNull().references(() => vikundiGroups.id),
+  createdByMemberId: uuid().notNull(),
+  category: text().notNull(),         // CHANGE_PHONE | CHANGE_LEADER | PIN | PAYMENT | SMS | MEMBER | OTHER
+  details: text().notNull(),
+  targetMemberId: uuid(),             // mjumbe anayehusika (mf. kubadilisha namba)
+  newPhone: text(),                   // CHANGE_PHONE: namba mpya (2557XXXXXXXX)
+  newPhoneName: text(),               // jina la mwenye namba mpya (usajili wa mobile money)
+  status: text().notNull().default('OPEN'), // OPEN | IN_PROGRESS | RESOLVED | REJECTED
+  messages: jsonb().$type<{ from: 'GROUP' | 'COOPLINK'; name: string; text: string; at: string }[]>().notNull().default([]),
+  handledById: uuid(),
+  resolvedAt: timestamp({ withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [uniqueIndex().on(t.requestNo), index().on(t.groupId, t.status), index().on(t.status)]);
+
+/**
  * v2.18: ombi la kujiunga kwa NAMBA YA KIKUNDI (akaunti namba). Mtu yeyote anaweza kuomba; viongozi wanaidhinisha kwa PIN,
  * kisha anasajiliwa kama mwanachama wa kawaida (ada ya usajili na PIN kwa SMS). Ombi moja tu linalosubiri kwa namba/kikundi.
  */

@@ -67,6 +67,19 @@ export type SendOutcome = DeliveryResult & { unknown?: boolean; sender?: string 
  * Kutuma SMS moja. idempotencyKey: moja kwa kila ujumbe (kurudia kwa key ileile hakutumi mara mbili).
  * AstraCall inarudisha 202 = imepokelewa kutumwa; kufika halisi kunakuja kwenye webhook (sms.delivered / sms.failed).
  */
+// ------------------------------ KIKOMO CHA KASI (v2.20) ------------------------------
+//  AstraCall: maombi 120 kwa dakika kwa kila key. Tunabaki chini ya 100 kwa dakika (kwa kila sehemu ya ujumbe),
+//  ili foleni kubwa (mf. SMS kwa wajumbe wote) isikataliwe kwa 429.
+export const SMS_PER_MIN = 100;
+const sentAt: number[] = [];
+function rateRoom() { const cut = Date.now() - 60_000; while (sentAt.length && sentAt[0] < cut) sentAt.shift(); return SMS_PER_MIN - sentAt.length; }
+/** Milisekunde za kusubiri kabla ya kutuma sehemu n (0 = sasa hivi) */
+export function rateWait(n = 1) { return rateRoom() >= n ? 0 : Math.max(250, sentAt[Math.min(sentAt.length - 1, n - 1)] + 60_000 - Date.now()); }
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Makosa ya muda (kikomo cha kasi / salio la SMS limeisha): ujumbe unabaki kwenye foleni bila kupoteza majaribio */
+export const isRateLimited = (e?: string | null) => !!e && /rate_limited|HTTP 429|Too many requests/i.test(e);
+export const isNoBalance = (e?: string | null) => !!e && /insufficient_balance|Not enough SMS balance|HTTP 402/i.test(e);
+
 export async function providerSend(phone: string, text: string, opts: { kind?: SmsKind | string | null; idempotencyKey?: string; reference?: string } = {}): Promise<SendOutcome> {
   const p = smsProvider();
   const sender = senderOfKind(opts.kind);
@@ -77,6 +90,9 @@ export async function providerSend(phone: string, text: string, opts: { kind?: S
   const key = opts.idempotencyKey ?? `cl-${crypto.randomUUID()}`;
   let first: string | undefined;
   for (let i = 0; i < parts.length; i++) {
+    // subiri nafasi ndani ya kikomo (kwa SMS ya papo hapo — OTP n.k. — hadi sekunde 20)
+    for (let w = rateWait(); w > 0; w = rateWait()) await sleep(Math.min(w, 20_000));
+    sentAt.push(Date.now());
     try {
       const { res, data } = await astra('/sms/send', {
         method: 'POST', idempotencyKey: parts.length > 1 && i > 0 ? `${key}-p${i + 1}` : key,
@@ -270,12 +286,24 @@ export async function flushSms(limit = 200) {
       const due = await db.select().from(L).where(and(eq(L.status, 'QUEUED'), or(isNull(L.sendAfter), lte(L.sendAfter, new Date())))).orderBy(asc(L.createdAt)).limit(limit);
       const [sw, ev] = await Promise.all([getSetting('switches', { fresh: true }), getSetting('sms.events', { fresh: true })]);
       for (const m of due) {
+        // kikomo cha kasi kimefikiwa: zilizobaki zinasubiri foleni inayofuata (hazihesabiwi kama zimeshindwa)
+        const wait = rateWait(Math.max(1, m.segments ?? 1));
+        if (wait > 0) { scheduleFlush(wait + 200); break; }
         // Idempotency-Key: ileile kama jaribio lililopita halikujulikana (503), mpya kama lilishindwa kweli
         const unknownBefore = !!m.error?.startsWith('[unknown]');
         const key = `cl-${m.id}-${unknownBefore ? m.attempts - 1 : m.attempts}`;
         const r: SendOutcome = !sw.sms ? { status: 'SKIPPED', error: 'SMS zimesitishwa kwa swichi kuu' }
           : m.kind && !ev[m.kind as SmsKind] ? { status: 'SKIPPED', error: 'Aina hii ya SMS imezimwa na Owner' }
           : await providerSend(m.phone, m.message, { kind: m.kind, idempotencyKey: key, reference: m.referenceType ?? undefined });
+        // v2.20: kikomo cha kasi (429) au salio la SMS limeisha (402): inabaki kwenye foleni bila kupoteza jaribio —
+        // inatumwa yenyewe salio likiongezwa (inajaribu kila dakika 30, hadi saa 48 tangu iundwe)
+        const hold = r.status === 'FAILED' && (isRateLimited(r.error) || (isNoBalance(r.error) && Date.now() - m.createdAt.getTime() < 48 * 3600_000));
+        if (hold) {
+          await db.update(L).set({ status: 'QUEUED', error: r.error ?? null, provider: smsProvider(), updatedAt: new Date(),
+            sendAfter: new Date(Date.now() + (isRateLimited(r.error) ? 65_000 : 30 * 60_000)) }).where(eq(L.id, m.id));
+          failed++;
+          break; // zilizobaki zinasubiri: kikomo kipite / salio liongezwe
+        }
         // Imeshindwa: inajaribiwa tena mara 2 (kila baada ya dakika 5); haijulikani (503): mara 4 kwa key ileile
         const retry = r.status === 'FAILED' && (r.unknown ? m.attempts < 4 : m.attempts < 2);
         await db.update(L).set({

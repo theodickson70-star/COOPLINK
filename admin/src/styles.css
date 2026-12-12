@@ -3158,3 +3158,21 @@ a.card:hover, button.card:hover, .card.clickable:hover { transform: translateY(-
 .vk-role.r-MWEKA_HAZINA { background: #fef3c7; color: #92400e; }
 .vk-remove { display: grid; gap: 8px; border-color: #f3c6c6; }
 .vk-fine-add strong { color: #92400e; }
+
+/* v2.20: msaada kwa vikundi */
+.vk-health { display: grid; gap: 8px; }
+.vk-issue { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card, #fff); }
+.vk-issue.l-high { border-color: #f3c6c6; background: #fff7f7; }
+.vk-issue.l-medium { border-color: #f6e2b3; background: #fffbf0; }
+.vk-thread { display: grid; gap: 6px; margin: 8px 0; }
+.vk-msg { padding: 8px 10px; border-radius: 10px; background: #f2f5f2; max-width: 92%; }
+.vk-msg.me { background: #e7f3ec; justify-self: end; }
+.vk-msg.them { background: #fff4dc; }
+.vk-msg small { display: block; color: var(--muted); font-size: 11px; }
+.vk-msg p { margin: 2px 0 0; white-space: pre-wrap; }
+.vk-reply { display: flex; gap: 6px; }
+.vk-reply .input { flex: 1; }
+.vk-hst { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #eef2ee; }
+.vk-hst.s-RESOLVED { background: #dcf3e4; color: #1f6f43; }
+.vk-hst.s-IN_PROGRESS { background: #dbeafe; color: #1e3a8a; }
+.vk-hst.s-REJECTED { background: #fde2e2; color: #9b1c1c; }

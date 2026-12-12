@@ -33,8 +33,8 @@ const local = (p?: string) => (p && /^255/.test(p) ? '0' + p.slice(3) : p ?? '')
 
 export function OwnerVikundi() {
   const { has } = useAuth();
-  const [tab, setTab] = useState<'groups' | 'payouts'>('groups');
-  const d = useFetch<{ groups: Row[]; totals: Row; joinFee: number; smsHealth: Row }>('/owner/vikundi');
+  const [tab, setTab] = useState<'groups' | 'payouts' | 'help'>('groups');
+  const d = useFetch<{ groups: Row[]; totals: Row; joinFee: number; smsHealth: Row; helpOpen: number }>('/owner/vikundi');
   const [create, setCreate] = useState(false);
   const [fee, setFee] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
@@ -53,13 +53,13 @@ export function OwnerVikundi() {
         <Stat label="Ada za usajili" value={money(t.joinFees)} hint={`Wanachama ${t.joinCount} · mapato ya CoopLink`} tone="gold" />
         <Stat label="Msaada wa kutuma" value={money(t.payoutTotal)} hint={`Maombi ${t.payoutQueue} yaliyoidhinishwa`} tone={t.payoutQueue > 0 ? 'red' : undefined} />
       </div>
-      <Tabs value={tab} onChange={setTab} items={[['groups', 'Vikundi'], ['payouts', `Dawati la malipo${t.payoutQueue > 0 ? ` (${t.payoutQueue})` : ''}`]]} />
+      <Tabs value={tab} onChange={setTab} items={[['groups', 'Vikundi'], ['payouts', `Dawati la malipo${t.payoutQueue > 0 ? ` (${t.payoutQueue})` : ''}`], ['help', `Maombi ya msaada${d.data.helpOpen > 0 ? ` (${d.data.helpOpen})` : ''}`]]} />
       {tab === 'groups' ? (
         <Section pad={false} title="Vikundi" actions={has('vikundi.manage') && <Button size="sm" variant="secondary" onClick={() => setFee(true)}>Mipangilio · ada {money(d.data.joinFee)}</Button>}>
           {d.data.groups.length === 0 ? <Empty>Bado hakuna kikundi. Bonyeza "+ Fungua kikundi".</Empty> : (
             <div className="table-wrap"><table className="table">
-              <thead><tr><th>Kikundi</th><th>Aina</th><th className="num">Wanachama</th><th className="num">Michango</th><th className="num">Msaada uliotolewa</th><th>Hali</th><th /></tr></thead>
-              <tbody>{d.data.groups.map((g) => (
+              <thead><tr><th>Kikundi</th><th>Aina</th><th className="num">Wanachama</th><th className="num">Michango</th><th className="num">Msaada uliotolewa</th><th>Hali</th><th>Afya</th><th /></tr></thead>
+              <tbody>{[...d.data.groups].sort((a, z) => (z.issues?.filter((i: Row) => i.level === 'high').length ?? 0) - (a.issues?.filter((i: Row) => i.level === 'high').length ?? 0)).map((g) => (
                 <tr key={g.id}>
                   <td><Link to={`/owner/vikundi/${g.id}`}><strong>{g.name}</strong></Link><div className="muted" style={{ fontSize: 12 }}>{g.code}{g.accountNo ? ` · namba ${g.accountNo}` : ''}{g.district ? ` · ${g.district}` : ''}</div></td>
                   <td>{TYPES[g.type] ?? g.type}</td>
@@ -67,13 +67,14 @@ export function OwnerVikundi() {
                   <td className="num">{money(g.collected)}</td>
                   <td className="num">{money(g.paidOut)}{g.toPay > 0 && <div className="text-bad" style={{ fontSize: 12 }}>{g.toPay} ya kutuma</div>}</td>
                   <td><Badge status={g.status === 'ACTIVE' ? 'ACTIVE' : 'SUSPENDED'} label={g.status === 'ACTIVE' ? 'Hai' : 'Kimesimamishwa'} /></td>
+                  <td><HealthBadge issues={g.issues} /></td>
                   <td style={{ textAlign: 'right' }}><Link className="btn btn-secondary btn-sm" to={`/owner/vikundi/${g.id}`}>Fungua</Link></td>
                 </tr>
               ))}</tbody>
             </table></div>
           )}
         </Section>
-      ) : <Payouts onChange={() => d.reload()} />}
+      ) : tab === 'payouts' ? <Payouts onChange={() => d.reload()} /> : <HelpDesk onChange={() => d.reload()} />}
       {create && <CreateGroup joinFee={d.data.joinFee} onClose={() => setCreate(false)} onDone={(m) => { setCreate(false); setOk(m); d.reload(); }} />}
       {fee && <FeeModal value={d.data.joinFee} onClose={() => setFee(false)} onDone={() => { setFee(false); setOk('Mipangilio ya vikundi imehifadhiwa'); d.reload(); }} />}
     </div>
@@ -375,7 +376,9 @@ function PaidModal({ x, onClose, onDone }: { x: Row; onClose: () => void; onDone
 export function OwnerVikundiDetail() {
   const { id } = useParams();
   const { has } = useAuth();
-  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[]; smsHealth: Row; vicoba: Row | null }>(`/owner/vikundi/${id}`);
+  const d = useFetch<{ group: Row; members: Row[]; balance: Row; payments: Row[]; expenses: Row[]; smsHealth: Row; vicoba: Row | null; health: Row[] }>(`/owner/vikundi/${id}`);
+  const [tool, setTool] = useState<{ kind: 'phone' | 'leader' | 'restore' | 'sms'; m?: Row } | null>(null);
+  const [hist, setHist] = useState(false);
   const [add, setAdd] = useState(false);
   const [status, setStatus] = useState(false);
   const [ok, setOk] = useState<string | null>(null);
@@ -387,10 +390,14 @@ export function OwnerVikundiDetail() {
       <PageHead title={g.name} sub={<>{g.code}{g.accountNo ? ` · namba ya kikundi ${g.accountNo}` : ''} · {TYPES[g.type] ?? g.type} · ada ya usajili {money(g.joinFee)} · imefunguliwa {date(g.createdAt)}</>}>
         <Link className="btn btn-secondary" to="/owner/vikundi">← Vikundi</Link>
         {has('vikundi.manage') && <Button variant="secondary" onClick={() => setAdd(true)}>+ Mwanachama</Button>}
+        {has('vikundi.manage') && <Button variant="secondary" onClick={() => setTool({ kind: 'leader' })}>Badilisha kiongozi</Button>}
+        {has('vikundi.manage') && <Button variant="secondary" onClick={() => setTool({ kind: 'sms' })}>Tuma SMS</Button>}
         {has('vikundi.manage') && <Button variant={g.status === 'ACTIVE' ? 'danger' : 'primary'} onClick={() => setStatus(true)}>{g.status === 'ACTIVE' ? 'Simamisha' : 'Washa tena'}</Button>}
       </PageHead>
       <Alert kind="ok">{ok}</Alert>
       <SmsHealth h={d.data.smsHealth} group onFixed={(m) => { setOk(m ?? 'SMS za vikundi zimewashwa'); d.reload(); }} />
+      <HealthCard issues={d.data.health ?? []} />
+      {tool && <ToolModal x={tool} members={members} groupId={g.id} onClose={() => setTool(null)} onDone={(m) => { setTool(null); setOk(m); d.reload(); }} />}
       {pinFor && <ResendPin m={pinFor} onClose={() => setPinFor(null)} onDone={(msg) => { setPinFor(null); setOk(msg); d.reload(); }} />}
       {g.status !== 'ACTIVE' && <Alert kind="warn">Kikundi kimesimamishwa: {g.statusReason}. Michango na maombi mapya hayapokelewi.</Alert>}
       {v ? <>
@@ -416,7 +423,11 @@ export function OwnerVikundiDetail() {
                 : <td className="num">{money(m.total)}<div className="muted" style={{ fontSize: 12 }}>mara {m.count}</div></td>}
               <td><Badge status={MST[m.status]?.[0] ?? m.status} label={MST[m.status]?.[1]} /></td>
               <td style={{ fontSize: 12, maxWidth: 260 }}><AccessSms s={m.accessSms} /></td>
-              {has('vikundi.manage') && <td>{m.status !== 'LEFT' && <Button size="sm" variant="secondary" onClick={() => setPinFor(m)}>PIN mpya</Button>}</td>}</tr>
+              {has('vikundi.manage') && <td><div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {m.status !== 'LEFT' ? <>
+                  <Button size="sm" variant="secondary" onClick={() => setPinFor(m)}>PIN mpya</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setTool({ kind: 'phone', m })}>Badilisha namba</Button>
+                </> : <Button size="sm" variant="ghost" onClick={() => setTool({ kind: 'restore', m })}>Rejesha</Button>}</div></td>}</tr>
           ))}</tbody>
         </table></div>
       </Section>
@@ -471,6 +482,7 @@ export function OwnerVikundiDetail() {
           </table></div>
         )}
       </Section>
+      {hist ? <History groupId={g.id} /> : <Button variant="secondary" onClick={() => setHist(true)}>Onyesha historia ya kikundi (kila kilichofanyika)</Button>}
       {add && <AddMember groupId={g.id} onClose={() => setAdd(false)} onDone={(m) => { setAdd(false); setOk(m); d.reload(); }} />}
       {status && <StatusModal g={g} onClose={() => setStatus(false)} onDone={() => { setStatus(false); d.reload(); }} />}
     </div>
@@ -574,5 +586,150 @@ function StatusModal({ g, onClose, onDone }: { g: Row; onClose: () => void; onDo
       {next === 'SUSPENDED' && <p className="muted">Kikisimamishwa, wanachama wanaendelea kuona taarifa zao, lakini michango na maombi mapya ya matumizi yanasimama.</p>}
       <TextField label="Sababu" value={reason} onChange={setReason} />
     </Modal>
+  );
+}
+
+// =====================================================================
+//  v2.20: MSAADA KWA VIKUNDI — afya, maombi ya msaada, zana za kutatua, historia
+// =====================================================================
+const LVL: Record<string, [string, string]> = { high: ['REJECTED', 'Haraka'], medium: ['PENDING', 'Wastani'], low: ['DRAFT', 'Ndogo'] };
+/** Alama ya afya kwenye orodha ya vikundi */
+function HealthBadge({ issues }: { issues?: Row[] }) {
+  if (!issues?.length) return <Badge status="ACTIVE" label="Nzuri" />;
+  const high = issues.filter((i) => i.level === 'high').length;
+  return <span title={issues.map((i) => i.text).join('\n')}><Badge status={high ? 'REJECTED' : 'PENDING'} label={`Changamoto ${issues.length}`} /></span>;
+}
+/** Afya ya kikundi: kila changamoto na hatua ya kuchukua */
+function HealthCard({ issues }: { issues: Row[] }) {
+  return (
+    <Section title={issues.length ? `Afya ya kikundi · changamoto ${issues.length}` : 'Afya ya kikundi'}>
+      {issues.length === 0 ? <Alert kind="ok">Hakuna changamoto inayoonekana kwa sasa.</Alert> :
+        <div className="vk-health">{issues.map((i) => (
+          <div key={i.code} className={`vk-issue l-${i.level}`}>
+            <Badge status={LVL[i.level][0]} label={LVL[i.level][1]} />
+            <div><strong>{i.text}</strong><div className="muted" style={{ fontSize: 13 }}>Hatua: {i.hint}</div></div>
+          </div>))}</div>}
+    </Section>
+  );
+}
+
+const HCAT: Record<string, string> = { CHANGE_PHONE: 'Kubadilisha namba ya simu', CHANGE_LEADER: 'Kubadilisha kiongozi', PIN: 'PIN / kuingia', PAYMENT: 'Malipo', SMS: 'SMS hazifiki', MEMBER: 'Mjumbe', OTHER: 'Mengineyo' };
+const HST: Record<string, [string, string]> = { OPEN: ['PENDING', 'Jipya'], IN_PROGRESS: ['APPROVED', 'Linashughulikiwa'], RESOLVED: ['ACTIVE', 'Limetatuliwa'], REJECTED: ['REJECTED', 'Halikukubaliwa'] };
+/** Maombi ya msaada ya vikundi vyote */
+function HelpDesk({ onChange }: { onChange: () => void }) {
+  const { has } = useAuth();
+  const [all, setAll] = useState(false);
+  const d = useFetch<{ requests: Row[] }>(`/owner/vikundi/help${all ? '?status=all' : ''}`);
+  const [open, setOpen] = useState<Row | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+  if (!d.data) return <Loading />;
+  return (
+    <Section pad={false} title="Maombi ya msaada kutoka kwa viongozi wa vikundi" actions={<Button size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? 'Yaliyo wazi tu' : 'Onyesha yote'}</Button>}>
+      <Alert kind="ok">{ok}</Alert>
+      {d.data.requests.length === 0 ? <Empty>{all ? 'Bado hakuna ombi la msaada.' : 'Hakuna ombi linalosubiri. 👍'}</Empty> : (
+        <div className="table-wrap"><table className="table">
+          <thead><tr><th>Ombi</th><th>Kikundi</th><th>Changamoto</th><th>Aliyeomba</th><th>Hali</th><th /></tr></thead>
+          <tbody>{d.data.requests.map((r) => (
+            <tr key={r.id}><td>#{r.requestNo}<div className="muted" style={{ fontSize: 12 }}>{dateTime(r.createdAt)}</div></td>
+              <td><Link to={`/owner/vikundi/${r.groupId}`}>{r.groupName}</Link><div className="muted" style={{ fontSize: 12 }}>{r.groupCode}</div></td>
+              <td style={{ maxWidth: 320 }}><strong>{HCAT[r.category] ?? r.category}</strong>
+                {r.category === 'CHANGE_PHONE' && <div style={{ fontSize: 13 }}>{r.targetName}: {r.targetPhone} → <b>{r.newPhone}</b>{r.newPhoneName ? ` (${r.newPhoneName})` : ''}</div>}
+                <div className="muted" style={{ fontSize: 13 }}>{String(r.details).slice(0, 140)}</div></td>
+              <td>{r.byName}<div className="muted" style={{ fontSize: 12 }}>{ROLES[r.byRole]} · {r.byPhone}</div></td>
+              <td><Badge status={HST[r.status]?.[0] ?? r.status} label={HST[r.status]?.[1]} /></td>
+              <td><Button size="sm" variant="secondary" onClick={() => setOpen(r)}>Fungua</Button></td></tr>
+          ))}</tbody>
+        </table></div>
+      )}
+      {open && <HelpModal r={open} canManage={has('vikundi.manage')} onClose={() => setOpen(null)} onDone={(m) => { setOpen(null); setOk(m); d.reload(); onChange(); }} />}
+    </Section>
+  );
+}
+function HelpModal({ r, canManage, onClose, onDone }: { r: Row; canManage: boolean; onClose: () => void; onDone: (m: string) => void }) {
+  const [text, setText] = useState('');
+  const [st, setSt] = useState(r.status === 'OPEN' ? 'IN_PROGRESS' : r.status);
+  const [pw, setPw] = useState(''); const [code, setCode] = useState('');
+  const act = useAction();
+  const phone = r.category === 'CHANGE_PHONE' && ['OPEN', 'IN_PROGRESS'].includes(r.status);
+  return (
+    <Modal open title={`Ombi #${r.requestNo} · ${HCAT[r.category] ?? r.category}`} onClose={onClose} footer={<Button variant="secondary" onClick={onClose}>Funga</Button>}>
+      <Alert>{act.error}</Alert>
+      <p className="muted">{r.groupName} ({r.groupCode}) · {r.byName}, {ROLES[r.byRole]} · {r.byPhone}</p>
+      <div className="vk-thread">{(r.messages as Row[]).map((m, i) => (
+        <div key={i} className={`vk-msg ${m.from === 'COOPLINK' ? 'me' : ''}`}><small>{m.from === 'COOPLINK' ? `CoopLink · ${m.name}` : m.name} · {dateTime(m.at)}</small><p>{m.text}</p></div>))}</div>
+      {phone && canManage && <div className="card" style={{ padding: 12, margin: '10px 0' }}>
+        <strong>Kubadilisha namba: {r.targetName}</strong>
+        <p style={{ margin: '6px 0' }}>{r.targetPhone} → <b>{r.newPhone}</b> {r.newPhoneName ? <>· jina la usajili: <b>{r.newPhoneName}</b></> : <span className="muted">· jina la usajili halikupatikana</span>}</p>
+        <p className="muted" style={{ fontSize: 13 }}>Kabla ya kuthibitisha, mpigie mjumbe kwenye namba mpya. Baada ya kubadilisha: kuingia, SMS, risiti na taarifa zote zinakwenda namba mpya kwenye vikundi vyote alivyomo; PIN inabaki ileile, vikao vya zamani vinafungwa, na namba zote mbili zinajulishwa.</p>
+        <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+        <TwoFa value={code} onChange={setCode} />
+        <Button busy={act.busy} disabled={!pw} onClick={async () => { if (await act.run(() => api(`/owner/vikundi/help/${r.id}/apply-phone`, { method: 'POST', body: { confirmPassword: pw, confirmCode: code || undefined } }))) onDone(`Namba ya ${r.targetName} imebadilishwa kuwa ${r.newPhone}`); }}>Badilisha namba sasa</Button>
+      </div>}
+      {canManage && <>
+        <TextField label="Jibu kwa kikundi" value={text} onChange={setText} />
+        <SelectField label="Hali ya ombi" value={st} onChange={setSt} options={[{ value: 'IN_PROGRESS', label: 'Linashughulikiwa' }, { value: 'RESOLVED', label: 'Limetatuliwa' }, { value: 'REJECTED', label: 'Halikukubaliwa' }, { value: 'OPEN', label: 'Jipya' }]} />
+        <Button busy={act.busy} disabled={text.trim().length < 2} onClick={async () => { if (await act.run(() => api(`/owner/vikundi/help/${r.id}/reply`, { method: 'POST', body: { text, status: st } }))) onDone(`Jibu limetumwa kwa ombi #${r.requestNo}. Aliyeomba amejulishwa kwa SMS.`); }}>Tuma jibu</Button>
+      </>}
+    </Modal>
+  );
+}
+
+/** Zana za kutatua (nenosiri kila mara) */
+function ToolModal({ x, members, groupId, onClose, onDone }: { x: { kind: 'phone' | 'leader' | 'restore' | 'sms'; m?: Row }; members: Row[]; groupId: string; onClose: () => void; onDone: (m: string) => void }) {
+  const [phone, setPhone] = useState(''); const [name, setName] = useState(''); const [reason, setReason] = useState('');
+  const [role, setRole] = useState('KATIBU'); const [mid, setMid] = useState('');
+  const [to, setTo] = useState('ALL'); const [text, setText] = useState('');
+  const [pw, setPw] = useState(''); const [code, setCode] = useState('');
+  const act = useAction();
+  const title = { phone: `Badilisha namba ya simu · ${x.m?.name ?? ''}`, leader: 'Badilisha kiongozi', restore: `Rejesha ${x.m?.name ?? ''}`, sms: 'Tuma SMS kwa kikundi' }[x.kind];
+  const auth = { confirmPassword: pw, confirmCode: code || undefined };
+  const go = async () => {
+    if (x.kind === 'phone') { if (await act.run(() => api(`/owner/vikundi/members/${x.m!.id}/phone`, { method: 'POST', body: { phone, reason, ...auth } }))) onDone(`Namba ya ${x.m!.name} imebadilishwa`); }
+    else if (x.kind === 'leader') { const r = await act.run(() => api<Row>(`/owner/vikundi/${groupId}/leader`, { method: 'POST', body: { role, memberId: mid, ...auth } })); if (r) onDone(`${r.member.name} sasa ni ${ROLES[role]}${r.previous?.name ? `; ${r.previous.name} amebaki mjumbe` : ''}`); }
+    else if (x.kind === 'restore') { const r = await act.run(() => api<Row>(`/owner/vikundi/members/${x.m!.id}/restore`, { method: 'POST', body: auth })); if (r) onDone(`${x.m!.name} amerejeshwa (${r.status === 'ACTIVE' ? 'hai' : 'hajalipa ada'})`); }
+    else { const r = await act.run(() => api<Row>(`/owner/vikundi/${groupId}/sms`, { method: 'POST', body: { to, text, ...auth } })); if (r) onDone(`SMS imewekwa kwenye foleni kwa watu ${r.count}`); }
+  };
+  const ready = !!pw && (x.kind === 'phone' ? phone.trim().length >= 9 && reason.trim().length >= 5 : x.kind === 'leader' ? !!mid : x.kind === 'sms' ? text.trim().length >= 5 : true);
+  return (
+    <Modal open title={title} onClose={onClose} footer={<><Button variant="secondary" onClick={onClose}>Ghairi</Button><Button busy={act.busy} disabled={!ready} onClick={go}>Thibitisha</Button></>}>
+      <Alert>{act.error}</Alert>
+      {x.kind === 'phone' && <>
+        <p className="muted">Namba ya sasa: <b>{local(x.m!.phone)}</b>. Kuingia, SMS na taarifa zote zitakwenda namba mpya kwenye vikundi vyote alivyomo. PIN inabaki ileile.</p>
+        <PhoneNameFields phoneLabel="Namba mpya" phone={phone} onPhone={setPhone} name={name} onName={(v) => setName(v)} />
+        <TextField label="Sababu" value={reason} onChange={setReason} placeholder="Mf. amepoteza simu, amethibitisha kwa kupigiwa" />
+      </>}
+      {x.kind === 'leader' && <>
+        <SelectField label="Cheo" value={role} onChange={setRole} options={LEADERS.map((r) => ({ value: r, label: ROLES[r] }))} />
+        <SelectField label="Mpe mjumbe hai" value={mid} onChange={setMid} options={[{ value: '', label: '— Chagua —' }, ...members.filter((m) => m.status === 'ACTIVE' && m.role === 'MWANACHAMA').map((m) => ({ value: m.id, label: `${m.name} (${m.memberNo})` }))]} />
+        <p className="muted" style={{ fontSize: 13 }}>Aliyekuwa na cheo hiki anabaki mjumbe wa kawaida. Wote wawili wanajulishwa kwa SMS.</p>
+      </>}
+      {x.kind === 'restore' && <p>Atarudi kikundini {x.m!.joinedAt ? 'akiwa mjumbe hai' : 'akiwa hajalipa ada ya usajili'}. Kumbukumbu zake zote zinabaki.</p>}
+      {x.kind === 'sms' && <>
+        <SelectField label="Kwa" value={to} onChange={setTo} options={[{ value: 'ALL', label: 'Wajumbe wote' }, { value: 'LEADERS', label: 'Viongozi tu' }]} />
+        <TextField label={`Ujumbe (${text.length}/130)`} value={text} onChange={(v) => setText(v.slice(0, 130))} />
+        <p className="muted" style={{ fontSize: 13 }}>Itaanza na jina la kikundi na "CoopLink:". Inatumwa kwa sender ID ya COOPLINK.</p>
+      </>}
+      <TextField label="Nenosiri lako" type="password" value={pw} onChange={setPw} autoComplete="current-password" />
+      <TwoFa value={code} onChange={setCode} />
+    </Modal>
+  );
+}
+
+/** Historia ya kikundi (kumbukumbu za ukaguzi) */
+function History({ groupId }: { groupId: string }) {
+  const d = useFetch<{ history: Row[] }>(`/owner/vikundi/${groupId}/history`);
+  const [q, setQ] = useState('');
+  if (!d.data) return <Loading />;
+  const rows = d.data.history.filter((h) => !q || `${h.label} ${JSON.stringify(h.after ?? {})} ${h.by ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  const detail = (a?: Row | null) => a ? Object.entries(a).filter(([k, v]) => !['groupId'].includes(k) && v !== null && typeof v !== 'object').map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
+  return (
+    <Section pad={false} title={`Historia ya kikundi (${d.data.history.length})`} actions={<input className="input" style={{ maxWidth: 220 }} placeholder="Tafuta…" value={q} onChange={(e) => setQ(e.target.value)} />}>
+      {rows.length === 0 ? <Empty>Hakuna kumbukumbu.</Empty> : <div className="table-wrap"><table className="table">
+        <thead><tr><th>Wakati</th><th>Kilichofanyika</th><th>Na</th><th>Maelezo</th></tr></thead>
+        <tbody>{rows.map((h) => <tr key={h.id}><td style={{ whiteSpace: 'nowrap' }}>{dateTime(h.createdAt)}</td><td><strong>{h.label}</strong></td>
+          <td>{h.by ?? <span className="muted">mfumo / mjumbe</span>}</td>
+          <td style={{ fontSize: 12, maxWidth: 420 }} className="muted">{detail(h.after)}{h.before && Object.keys(h.before).length ? ` · kabla: ${detail(h.before)}` : ''}</td></tr>)}</tbody>
+      </table></div>}
+    </Section>
   );
 }

@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
 import { sql } from 'drizzle-orm';
 import { createApp } from '../src/app';
 import { db, pool, schema } from '../src/db';
-import { dryOutbox, providerSend, providerStatus, senderOfKind, sendNow, smsAudience, SMS_KINDS, type SmsKind } from '../src/lib/sms';
+import { dryOutbox, enqueue, flushSms, isNoBalance, isRateLimited, providerSend, providerStatus, senderOfKind, sendNow, smsAudience, SMS_KINDS, type SmsKind } from '../src/lib/sms';
 import { clearSettingsCache } from '../src/lib/settings';
 
 let base = '';
@@ -40,7 +40,7 @@ async function withAstra<T>(handler: (url: string, init: RequestInit) => { statu
 }
 
 test('Sender ID: MKULIMA kwa kila SMS ya mkulima, COOPLINK kwa watumishi', () => {
-  const staff: SmsKind[] = ['LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE', 'STOCK_ALERT', 'DAILY_SUMMARY', 'VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_FINE', 'VIKUNDI_LOAN', 'VIKUNDI_EXPENSE'];
+  const staff: SmsKind[] = ['LOGIN_OTP', 'PASSWORD_RESET_OTP', 'STAFF_CREDENTIALS', 'SECURITY_ALERT', 'OWNER_ANNOUNCEMENT', 'STAFF_ALERT', 'SYSTEM_ALERT', 'OVERSIGHT_NOTICE', 'STOCK_ALERT', 'DAILY_SUMMARY', 'VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_SUPPORT', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_FINE', 'VIKUNDI_LOAN', 'VIKUNDI_EXPENSE'];
   for (const k of Object.keys(SMS_KINDS) as SmsKind[]) {
     assert.equal(smsAudience(k), staff.includes(k) ? 'STAFF' : 'FARMER', k);
     assert.equal(senderOfKind(k), staff.includes(k) ? 'COOPLINK' : 'MKULIMA', k);
@@ -124,4 +124,25 @@ test('DRY (majaribio): ujumbe unahifadhiwa na sender yake', async () => {
   const r = await sendNow({ kind: 'MEMBER_PHONE_OTP', phone: '0712000333', text: 'OTP 123456' }, { force: true });
   assert.equal(r.status, 'SENT');
   assert.equal([...dryOutbox].reverse().find((x) => x.phone === '255712000333')!.sender, 'MKULIMA');
+});
+
+
+test('v2.20 Foleni: salio la SMS likiisha (402) au kikomo cha kasi (429), SMS zinabaki kwenye foleni bila kupoteza majaribio', async () => {
+  assert.ok(isNoBalance('insufficient_balance: Not enough SMS balance: this message needs 1 SMS. (HTTP 402)'));
+  assert.ok(isRateLimited('rate_limited: Too many requests. The limit is 120 per minute per key. (HTTP 429)'));
+  const phone = `2557${String(Date.now()).slice(-8)}`;
+  await db.transaction((tx) => enqueue(tx, [{ kind: 'STAFF_ALERT', phone, text: 'Jaribio la foleni 1' }, { kind: 'STAFF_ALERT', phone, text: 'Jaribio la foleni 2' }]));
+  await withAstra(() => ({ status: 402, body: { success: false, error: { code: 'insufficient_balance', message: 'Not enough SMS balance' } } }), async (calls) => {
+    await flushSms();
+    assert.equal(calls.filter((c) => c.init.body && String(c.init.body).includes('Jaribio la foleni')).length, 1, 'salio limeisha: haijaribu zilizobaki');
+  });
+  const rows = (await db.execute<{ status: string; attempts: number; send_after: string | null }>(sql`select status, attempts, send_after from sms_logs where phone = ${phone} order by created_at`)).rows;
+  assert.deepEqual(rows.map((r) => r.status), ['QUEUED', 'QUEUED']);
+  assert.ok(rows.every((r) => r.attempts === 0), 'jaribio halihesabiwi');
+  assert.equal(rows.filter((r) => r.send_after && new Date(r.send_after).getTime() > Date.now() + 20 * 60_000).length, 1, 'iliyojaribiwa inasubiri dakika 30');
+  // salio limeongezwa: zinatumwa zenyewe
+  await db.execute(sql`update sms_logs set send_after = null where phone = ${phone}`);
+  await withAstra(() => ({ status: 202, body: { success: true, data: { id: `ok-${crypto.randomUUID()}` } } }), async () => { await flushSms(); });
+  const after = (await db.execute<{ status: string }>(sql`select status from sms_logs where phone = ${phone}`)).rows;
+  assert.ok(after.every((r) => r.status === 'SENT'), JSON.stringify(after));
 });

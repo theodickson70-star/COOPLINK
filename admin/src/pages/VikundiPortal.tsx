@@ -151,7 +151,7 @@ function Groups({ me, onPick }: { me: Me; onPick: (id: string) => void }) {
 function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me; onBack?: () => void; onExpired: (m?: string) => void; onReload: () => void }) {
   const [d, setD] = useState<Row | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin' | 'report' | 'fines' | 'loans' | 'loanReq' | 'shareout' | 'statement' | 'member'>('home');
+  const [view, setView] = useState<'home' | 'members' | 'expenses' | 'pay' | 'add' | 'request' | 'pin' | 'report' | 'fines' | 'loans' | 'loanReq' | 'shareout' | 'statement' | 'member' | 'help'>('home');
   const [memberId, setMemberId] = useState<string | null>(null);
   const [stmtMember, setStmtMember] = useState<string | null>(null);
   const [payKind, setPayKind] = useState<PayKind>('CONTRIBUTION');
@@ -185,6 +185,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
     onPay={(f, member) => { setPayFine(f); setPayFor(member); setPayKind('FINE'); setView('pay'); }} />;
   if (view === 'add') return <AddMember gid={g.id} onClose={() => setView('home')} onDone={done} />;
   if (view === 'report') return <Report gid={g.id} onClose={() => setView('home')} />;
+  if (view === 'help') return <HelpPortal g={g} members={d.members} onClose={() => setView('home')} />;
   if (view === 'statement') return <Statement g={g} mine={mine} members={d.members} memberId={stmtMember} onClose={() => { setStmtMember(null); setView('home'); }} />;
   if (view === 'member' && memberId) return <MemberDetail gid={g.id} id={memberId} vicoba={!!v} chair={mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE'}
     onRemoved={(msg) => { setOk(msg); setView('members'); load(); }} onClose={() => setView('members')} onStatement={(id) => { setStmtMember(id); setView('statement'); }} />;
@@ -231,6 +232,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
             {mine.leader && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Omba msaada</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('report')}>Ripoti (PDF)</Button>}
+            {mine.leader && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('help')}>Omba msaada (CoopLink)</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('fines')}>Faini</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('shareout')}>Mgao{soToDecide.length ? ` (${soToDecide.length})` : ''}</Button>}
           </div>
@@ -261,6 +263,7 @@ function GroupHome({ id, me, onBack, onExpired, onReload }: { id: string; me: Me
             {mine.role === 'KATIBU' && <Button variant="secondary" onClick={() => setView('request')} disabled={g.status !== 'ACTIVE'}>Ombi la kutoa pesa</Button>}
             {mine.leader && <Button variant="secondary" onClick={() => setView('add')}>+ Mwanachama</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('report')}>Ripoti (PDF)</Button>}
+            {mine.leader && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('help')}>Omba msaada (CoopLink)</Button>}
             {mine.role === 'MWENYEKITI' && mine.status === 'ACTIVE' && <Button variant="secondary" onClick={() => setView('fines')}>Faini</Button>}
           </div>
           <p className="fp-help">Kutoa pesa: Katibu anaanzisha ombi → Mweka hazina anakagua → wajumbe wote wanapata SMS → Mwenyekiti anapitisha → CoopLink inatuma.</p>
@@ -1194,6 +1197,69 @@ function MemberDetail({ gid, id, vicoba, chair, onRemoved, onClose, onStatement 
           </div>
         </>}
       </div>}
+    </div>
+  );
+}
+
+// =====================================================================
+//  v2.20: OMBA MSAADA KWA COOPLINK (viongozi pekee)
+// =====================================================================
+const HELP_CATS: [string, string][] = [['CHANGE_PHONE', 'Kubadilisha namba ya simu ya mjumbe'], ['CHANGE_LEADER', 'Kubadilisha kiongozi'], ['PIN', 'Tatizo la PIN / kuingia'],
+  ['PAYMENT', 'Tatizo la malipo'], ['SMS', 'SMS hazifiki'], ['MEMBER', 'Tatizo la mjumbe'], ['OTHER', 'Mengineyo']];
+const HELP_ST: Record<string, string> = { OPEN: 'Limepokelewa', IN_PROGRESS: 'Linashughulikiwa', RESOLVED: 'Limetatuliwa', REJECTED: 'Halikukubaliwa' };
+function HelpPortal({ g, members, onClose }: { g: Row; members: Row[]; onClose: () => void }) {
+  const [list, setList] = useState<Row[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+  const [form, setForm] = useState(false);
+  const [f, setF] = useState({ category: 'CHANGE_PHONE', targetMemberId: '', newPhone: '', details: '', pin: '' });
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [reply, setReply] = useState<Record<string, string>>({});
+  const load = useCallback(() => { vapi<{ requests: Row[] }>(`/groups/${g.id}/help`).then((r) => setList(r.requests)).catch((e) => setErr((e as Error).message)); }, [g.id]);
+  useEffect(load, [load]);
+  const needTarget = ['CHANGE_PHONE', 'PIN', 'MEMBER'].includes(f.category);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault(); setErr(null); setBusy(true);
+    try {
+      const r = await vapi<{ message: string }>(`/groups/${g.id}/help`, { method: 'POST', body: { category: f.category, details: f.details, pin: f.pin,
+        targetMemberId: f.targetMemberId || undefined, newPhone: f.category === 'CHANGE_PHONE' ? f.newPhone : undefined } });
+      setOk(r.message); setForm(false); setF({ category: 'CHANGE_PHONE', targetMemberId: '', newPhone: '', details: '', pin: '' }); setNewName(''); load();
+    } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="fp-home">
+      <section className="fp-hello"><div><button type="button" className="vk-link" onClick={onClose}>← {g.name}</button></div>
+        <h1>Msaada wa CoopLink</h1><p className="muted">Changamoto yoyote ya kikundi: kubadilisha namba ya mjumbe aliyepoteza simu, kiongozi, PIN, malipo au SMS. Timu ya CoopLink inapokea na kukujibu hapa; utajulishwa kwa SMS.</p></section>
+      <Alert kind="ok">{ok}</Alert>
+      {!form ? <Button onClick={() => { setForm(true); setErr(null); setOk(null); }}>+ Omba msaada</Button> : (
+        <form className="card fp-card fp-login" onSubmit={submit}>
+          <div className="field"><label htmlFor="vh-c">Changamoto</label>
+            <select id="vh-c" className="input" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>{HELP_CATS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          {needTarget && <div className="field"><label htmlFor="vh-m">Mjumbe anayehusika</label>
+            <select id="vh-m" className="input" value={f.targetMemberId} onChange={(e) => setF({ ...f, targetMemberId: e.target.value })} required={f.category === 'CHANGE_PHONE'}>
+              <option value="">— Chagua —</option>{members.filter((m) => m.status !== 'LEFT').map((m) => <option key={m.id} value={m.id}>{m.name} ({m.memberNo}) · {m.phone}</option>)}</select></div>}
+          {f.category === 'CHANGE_PHONE' && <PhoneNameFields phoneLabel="Namba mpya ya simu" phone={f.newPhone} onPhone={(v) => setF({ ...f, newPhone: v })} name={newName} onName={(v) => setNewName(v)} lookup={vkLookup} />}
+          <div className="field"><label htmlFor="vh-d">Maelezo</label>
+            <textarea id="vh-d" className="input" rows={3} maxLength={1000} placeholder={f.category === 'CHANGE_PHONE' ? 'Mf. amepoteza simu yake, sasa anatumia namba hii mpya' : 'Eleza changamoto kwa ufupi'} value={f.details} onChange={(e) => setF({ ...f, details: e.target.value })} required /></div>
+          <div className="field"><label htmlFor="vh-p">PIN yako</label>
+            <input id="vh-p" className="input fp-pin" type="password" inputMode="numeric" maxLength={6} value={f.pin} onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, '') })} required /></div>
+          <Alert>{err}</Alert>
+          <Button type="submit" busy={busy} disabled={f.details.trim().length < 10 || f.pin.length < 4 || (f.category === 'CHANGE_PHONE' && (!f.targetMemberId || f.newPhone.trim().length < 9))}>Tuma kwa CoopLink</Button>
+          <Button type="button" variant="ghost" onClick={() => setForm(false)}>Ghairi</Button>
+        </form>)}
+      {!list ? <Loading /> : list.length === 0 ? <div className="card fp-card fp-empty">Bado hamjaomba msaada.</div> :
+        <div className="fp-cards">{list.map((r) => (
+          <div className="card fp-item" key={r.id}>
+            <header><strong>#{r.requestNo} · {HELP_CATS.find((c) => c[0] === r.category)?.[1] ?? r.category}</strong><span className={`vk-hst s-${r.status}`}>{HELP_ST[r.status] ?? r.status}</span></header>
+            {r.category === 'CHANGE_PHONE' && <p className="muted">{r.targetName} → {r.newPhone}{r.newPhoneName ? ` (${r.newPhoneName})` : ''}</p>}
+            <div className="vk-thread">{(r.messages as Row[]).map((m, i) => (
+              <div key={i} className={`vk-msg ${m.from === 'COOPLINK' ? 'them' : 'me'}`}><small>{m.from === 'COOPLINK' ? `CoopLink · ${m.name}` : m.name} · {dateTime(m.at)}</small><p>{m.text}</p></div>))}</div>
+            <div className="vk-reply"><input className="input" placeholder="Andika jibu / maelezo zaidi" value={reply[r.id] ?? ''} onChange={(e) => setReply({ ...reply, [r.id]: e.target.value })} />
+              <Button size="sm" disabled={(reply[r.id] ?? '').trim().length < 2} onClick={async () => {
+                try { await vapi(`/help/${r.id}/reply`, { method: 'POST', body: { text: reply[r.id] } }); setReply({ ...reply, [r.id]: '' }); load(); } catch (x) { setErr((x as Error).message); }
+              }}>Tuma</Button></div>
+          </div>))}</div>}
     </div>
   );
 }

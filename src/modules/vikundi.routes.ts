@@ -27,6 +27,7 @@ import { TeePayError } from '../lib/teepay';
 import { autoPayout } from '../lib/vikundi-payout';
 import { computeShareout, decideLoan, decideShareout, isVicoba, loanView, requestLoan, requestShareout, vicobaState } from '../lib/vicoba';
 import { lookupEnabled, resolvePhoneName } from '../lib/name-lookup';
+import { alertStaffHelp, HELP_CATEGORIES, HELP_STATUS, type HelpCategory } from '../lib/vikundi-support';
 import { accountNo, codeFromAccount, fmtAccount, groupStatement, memberDetail, memberStatement } from '../lib/vikundi-account';
 
 export const vikundiRouter = Router();
@@ -562,6 +563,72 @@ vikundiRouter.get('/groups/:id/report', pinChanged, ah(async (req, res) => {
 }));
 
 /** Kiongozi anaongeza mwanachama */
+// ------------------------------ v2.20: OMBA MSAADA (viongozi pekee) ------------------------------
+const HR = schema.vikundiHelpRequests;
+async function leaderOf(req: Request, groupId: string) {
+  const { m, g } = await myMembership(req, groupId);
+  if (!isLeader(m.role) || m.status !== 'ACTIVE') throw forbidden('Maombi ya msaada kwa CoopLink yanatumwa na viongozi wa kikundi');
+  return { m, g };
+}
+vikundiRouter.get('/groups/:id/help', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  await leaderOf(req, id);
+  const rows = (await db.execute<Record<string, unknown>>(sql`select h.id, h.request_no as "requestNo", h.category, h.details, h.status, h.messages, h.new_phone as "newPhone",
+      h.new_phone_name as "newPhoneName", h.created_at as "createdAt", h.updated_at as "updatedAt", cp.name as "byName", tp.name as "targetName"
+    from vikundi_help_requests h join vikundi_members cm on cm.id = h.created_by_member_id join vikundi_people cp on cp.id = cm.person_id
+    left join vikundi_members tm on tm.id = h.target_member_id left join vikundi_people tp on tp.id = tm.person_id
+    where h.group_id = ${id} order by h.created_at desc limit 50`)).rows;
+  res.json({ requests: rows.map((r) => ({ ...r, newPhone: r.newPhone ? local(r.newPhone as string) : null })), categories: HELP_CATEGORIES, statuses: HELP_STATUS });
+}));
+vikundiRouter.post('/groups/:id/help', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ category: z.enum(Object.keys(HELP_CATEGORIES) as [HelpCategory]), details: z.string().trim().min(10, 'Eleza changamoto kwa ufupi (angalau herufi 10)').max(1000),
+    targetMemberId: z.string().uuid().optional(), newPhone: phoneSchema.optional(), pin: vkPin }).parse(req.body);
+  const { m, g } = await leaderOf(req, id);
+  await checkPin(req, b.pin);
+  let target: typeof schema.vikundiMembers.$inferSelect | undefined, newName: string | null = null;
+  if (b.targetMemberId) {
+    target = await db.query.vikundiMembers.findFirst({ where: and(eq(M.id, b.targetMemberId), eq(M.groupId, id)) });
+    if (!target || target.status === 'LEFT') throw notFound('Mjumbe');
+  }
+  if (b.category === 'CHANGE_PHONE') {
+    if (!target || !b.newPhone) throw badRequest('Chagua mjumbe na uweke namba yake mpya');
+    const p = (await db.query.vikundiPeople.findFirst({ where: eq(schema.vikundiPeople.id, target.personId) }))!;
+    if (p.phone === b.newPhone) throw badRequest('Namba mpya ni ileile ya zamani');
+    const taken = await db.query.vikundiPeople.findFirst({ where: eq(schema.vikundiPeople.phone, b.newPhone) });
+    if (taken) throw conflict(`Namba ${local(b.newPhone)} tayari inatumiwa kwenye CoopLink Vikundi`);
+    const open = await db.query.vikundiHelpRequests.findFirst({ where: and(eq(HR.targetMemberId, target.id), eq(HR.category, 'CHANGE_PHONE'), inArray(HR.status, ['OPEN', 'IN_PROGRESS'])) });
+    if (open) throw conflict(`Tayari kuna ombi #${open.requestNo} la kubadilisha namba ya mjumbe huyu`);
+    const r = await resolvePhoneName(b.newPhone);
+    if (r.status === 'NOT_FOUND') throw badRequest(`Namba ${local(b.newPhone)} haijasajiliwa kwenye mobile money. Hakikisha ni sahihi.`);
+    newName = r.status === 'FOUND' ? r.name : null;
+  }
+  const [{ n }] = (await db.execute<{ n: number }>(sql`select count(*)::int as n from vikundi_help_requests where group_id = ${id} and status in ('OPEN', 'IN_PROGRESS')`)).rows;
+  if (n >= 10) throw new AppError(429, 'TOO_MANY_REQUESTS', 'Kikundi kina maombi 10 yanayoshughulikiwa. Subiri yajibiwe kwanza.');
+  const by = (await db.query.vikundiPeople.findFirst({ where: eq(schema.vikundiPeople.id, m.personId) }))!;
+  const [h] = await db.transaction(async (tx) => {
+    const r = await tx.insert(HR).values({ groupId: id, createdByMemberId: m.id, category: b.category, details: b.details, targetMemberId: target?.id ?? null,
+      newPhone: b.category === 'CHANGE_PHONE' ? b.newPhone! : null, newPhoneName: newName,
+      messages: [{ from: 'GROUP', name: by.name, text: b.details, at: new Date().toISOString() }] }).returning();
+    await tx.insert(schema.auditLogs).values({ action: 'VIKUNDI_HELP_CREATED', entity: 'VikundiHelpRequest', entityId: r[0].id, after: { groupId: id, category: b.category, byMember: m.memberNo, requestNo: r[0].requestNo }, ip: req.ip ?? null });
+    return r;
+  });
+  await alertStaffHelp(h, g.name);
+  res.status(201).json({ request: { id: h.id, requestNo: h.requestNo, status: h.status }, message: `Ombi #${h.requestNo} limetumwa kwa CoopLink. Utajulishwa kwa SMS likijibiwa.` });
+}));
+vikundiRouter.post('/help/:id/reply', pinChanged, ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ text: z.string().trim().min(2).max(1000) }).parse(req.body);
+  const h = await db.query.vikundiHelpRequests.findFirst({ where: eq(HR.id, id) });
+  if (!h) throw notFound('Ombi');
+  const { m } = await leaderOf(req, h.groupId);
+  if (['RESOLVED', 'REJECTED'].includes(h.status) && h.resolvedAt && Date.now() - h.resolvedAt.getTime() > 7 * 86_400_000) throw conflict('Ombi hili lilifungwa zamani — tuma ombi jipya');
+  const by = (await db.query.vikundiPeople.findFirst({ where: eq(schema.vikundiPeople.id, m.personId) }))!;
+  await db.update(HR).set({ messages: [...(h.messages ?? []), { from: 'GROUP', name: by.name, text: b.text, at: new Date().toISOString() }],
+    status: ['RESOLVED', 'REJECTED'].includes(h.status) ? 'OPEN' : h.status, resolvedAt: null, updatedAt: new Date() }).where(eq(HR.id, id));
+  res.json({ ok: true });
+}));
+
 // ------------------------------ MAOMBI YA KUJIUNGA ------------------------------
 vikundiRouter.post('/join-requests/:id/decide', pinChanged, ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);

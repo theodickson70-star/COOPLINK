@@ -205,7 +205,7 @@ export async function resendAccess(memberId: string, o: { screen?: boolean } = {
 }
 
 /** SMS za vikundi zinazoweza kutumwa tena (hazina siri). VIKUNDI_ACCESS haimo: PIN yake imefichwa kwenye kumbukumbu — tumia "PIN mpya". */
-const RETRY_KINDS = ['VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE', 'VIKUNDI_LOAN'] as const;
+const RETRY_KINDS = ['VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_SUPPORT', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE', 'VIKUNDI_LOAN'] as const;
 /** Owner: SMS za vikundi zilizoshindwa (siku 7) zinarudishwa kwenye foleni na kutumwa tena (ujumbe mrefu unagawanywa) */
 export async function retryFailedVikundiSms() {
   const r = await db.execute<{ id: string }>(sql`update sms_logs set status = 'QUEUED', error = null, send_after = null, updated_at = now()
@@ -213,7 +213,7 @@ export async function retryFailedVikundiSms() {
   scheduleFlush(200);
   return r.rows.length;
 }
-const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE', 'VIKUNDI_LOAN'] as const;
+const VK_KINDS = ['VIKUNDI_ACCESS', 'VIKUNDI_RECEIPT', 'VIKUNDI_PAY_ALERT', 'VIKUNDI_NEW_MEMBER', 'VIKUNDI_MEMBER_REMOVED', 'VIKUNDI_SUPPORT', 'VIKUNDI_JOIN_REQUEST', 'VIKUNDI_CONTRIB_ALL', 'VIKUNDI_EXPENSE', 'VIKUNDI_FINE', 'VIKUNDI_LOAN'] as const;
 /**
  * Afya ya SMS za vikundi (Owner): swichi kuu, aina zilizozimwa, mtoa huduma, na SMS za karibuni (zilizosubiri / zilizoshindwa na sababu).
  * groupId: SMS za kikundi hicho tu (kwa namba za wanachama wake).
@@ -412,8 +412,8 @@ export async function syncVikundiPayment(id: string, hint?: Remote) {
   return done;
 }
 
-type VkKind = 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT' | 'VIKUNDI_NEW_MEMBER' | 'VIKUNDI_MEMBER_REMOVED' | 'VIKUNDI_JOIN_REQUEST' | 'VIKUNDI_CONTRIB_ALL' | 'VIKUNDI_FINE' | 'VIKUNDI_LOAN';
-const REF_TYPE: Record<VkKind, string> = { VIKUNDI_RECEIPT: 'VikundiPayment', VIKUNDI_PAY_ALERT: 'VikundiPayment', VIKUNDI_CONTRIB_ALL: 'VikundiPayment', VIKUNDI_NEW_MEMBER: 'VikundiMember', VIKUNDI_JOIN_REQUEST: 'VikundiJoinRequest', VIKUNDI_MEMBER_REMOVED: 'VikundiMember', VIKUNDI_EXPENSE: 'VikundiExpense', VIKUNDI_FINE: 'VikundiFine', VIKUNDI_LOAN: 'VikundiLoan' };
+type VkKind = 'VIKUNDI_RECEIPT' | 'VIKUNDI_EXPENSE' | 'VIKUNDI_PAY_ALERT' | 'VIKUNDI_NEW_MEMBER' | 'VIKUNDI_MEMBER_REMOVED' | 'VIKUNDI_SUPPORT' | 'VIKUNDI_JOIN_REQUEST' | 'VIKUNDI_CONTRIB_ALL' | 'VIKUNDI_FINE' | 'VIKUNDI_LOAN';
+const REF_TYPE: Record<VkKind, string> = { VIKUNDI_RECEIPT: 'VikundiPayment', VIKUNDI_PAY_ALERT: 'VikundiPayment', VIKUNDI_CONTRIB_ALL: 'VikundiPayment', VIKUNDI_NEW_MEMBER: 'VikundiMember', VIKUNDI_JOIN_REQUEST: 'VikundiJoinRequest', VIKUNDI_MEMBER_REMOVED: 'VikundiMember', VIKUNDI_SUPPORT: 'VikundiHelpRequest', VIKUNDI_EXPENSE: 'VikundiExpense', VIKUNDI_FINE: 'VikundiFine', VIKUNDI_LOAN: 'VikundiLoan' };
 export async function smsVk(tx: DbOrTx, kind: VkKind, phone: string | string[], text: string, refId: string) {
   if (!(await smsEnabled(kind))) return false;
   const phones = [...new Set(Array.isArray(phone) ? phone : [phone])];

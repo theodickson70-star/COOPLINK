@@ -613,3 +613,68 @@ test('v2.19 Faini za moja kwa moja zinajiongeza kwenye mchango; Mwenyekiti pekee
   await flushSms();
   assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_MEMBER_REMOVED' and reference_id = ${pend.id}`)).rows[0].n, 1);
 });
+
+test('v2.20 Msaada kwa vikundi: viongozi wanaomba (mf. kubadilisha namba), CoopLink inatatua; afya, zana na historia', async () => {
+  const g0 = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, chair)).body;
+  const target = g0.members.find((x: any) => x.id === (g0.members.find((y: any) => y.role === 'MWANACHAMA' && y.status === 'ACTIVE') ?? {}).id);
+  const mem = (await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).body.me;
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}/help`, member)).status, 403, 'viongozi pekee');
+  const newPh = ph();
+  const body = { category: 'CHANGE_PHONE', details: 'Mjumbe amepoteza simu, anatumia namba mpya sasa', targetMemberId: mem.memberId, newPhone: loc(newPh) };
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/help`, chair, { ...body, pin: '1111' })).status, 400, 'PIN');
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/help`, chair, { ...body, newPhone: loc(L.KATIBU), pin: '2580' })).status, 409, 'namba inatumiwa');
+  const hr = await call('POST', `/api/v1/vikundi/groups/${groupId}/help`, chair, { ...body, pin: '2580' });
+  assert.equal(hr.status, 201, JSON.stringify(hr.body));
+  assert.ok(hr.body.request.requestNo >= 1001);
+  assert.equal((await call('POST', `/api/v1/vikundi/groups/${groupId}/help`, chair, { ...body, pin: '2580' })).status, 409, 'ombi moja kwa mjumbe');
+  await flushSms();
+  assert.ok((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'STAFF_ALERT' and reference_id = ${hr.body.request.id}`)).rows[0].n >= 1, 'wafanyakazi wanajulishwa');
+
+  const list = (await call('GET', '/api/v1/owner/vikundi/help', owner)).body;
+  const it = list.requests.find((x: any) => x.id === hr.body.request.id);
+  assert.equal(it.newPhone, loc(newPh));
+  assert.equal(it.groupId, groupId);
+  const rp = await call('POST', `/api/v1/owner/vikundi/help/${it.id}/reply`, owner, { text: 'Tumepokea, tunashughulikia sasa' });
+  assert.equal(rp.body.status, 'IN_PROGRESS');
+  await flushSms();
+  assert.equal((await db.execute<{ n: number }>(sql`select count(*)::int as n from sms_logs where kind = 'VIKUNDI_SUPPORT' and reference_id = ${it.id}`)).rows[0].n, 1, 'aliyeomba anajulishwa');
+  assert.equal((await call('POST', `/api/v1/vikundi/help/${it.id}/reply`, chair, { text: 'Asanteni sana' })).status, 200);
+
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/help/${it.id}/apply-phone`, owner, {})).status, 403, 'nenosiri');
+  const ap = await call('POST', `/api/v1/owner/vikundi/help/${it.id}/apply-phone`, owner, { confirmPassword: 'OwnerPass2026' });
+  assert.equal(ap.status, 200, JSON.stringify(ap.body));
+  assert.equal((await call('GET', `/api/v1/vikundi/groups/${groupId}`, member)).status, 401, 'vikao vya zamani vimefungwa');
+  const lg = await call('POST', '/api/v1/vikundi/login', undefined, { phone: loc(newPh), pin: '5937' });
+  assert.equal(lg.status, 200, 'anaingia kwa namba mpya na PIN ileile');
+  member = lg.body.token;
+  await flushSms();
+  assert.ok([...dryOutbox].some((x) => x.phone === newPh && /namba yako imebadilishwa/.test(x.text)), 'namba mpya inajulishwa');
+  const h1 = (await call('GET', `/api/v1/vikundi/groups/${groupId}/help`, chair)).body.requests.find((x: any) => x.id === it.id);
+  assert.equal(h1.status, 'RESOLVED');
+  assert.ok(h1.messages.length >= 4);
+
+  // afya ya kikundi
+  const ol = (await call('GET', '/api/v1/owner/vikundi', owner)).body;
+  assert.ok(Array.isArray(ol.groups.find((x: any) => x.id === groupId).issues));
+  const det = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
+  assert.ok(Array.isArray(det.health));
+  // kubadilisha kiongozi (Katibu) kwa mjumbe hai
+  const newKatibu = det.members.find((x: any) => x.role === 'MWANACHAMA' && x.status === 'ACTIVE' && x.id !== mem.memberId);
+  assert.equal((await call('POST', `/api/v1/owner/vikundi/${groupId}/leader`, owner, { role: 'KATIBU', memberId: newKatibu.id })).status, 403, 'nenosiri');
+  const sl = await call('POST', `/api/v1/owner/vikundi/${groupId}/leader`, owner, { role: 'KATIBU', memberId: newKatibu.id, confirmPassword: 'OwnerPass2026' });
+  assert.equal(sl.status, 200, JSON.stringify(sl.body));
+  const det2 = (await call('GET', `/api/v1/owner/vikundi/${groupId}`, owner)).body;
+  assert.equal(det2.members.filter((x: any) => x.role === 'KATIBU' && x.status !== 'LEFT').length, 1);
+  assert.equal(det2.members.find((x: any) => x.id === newKatibu.id).role, 'KATIBU');
+  // kurejesha mjumbe aliyeondolewa
+  const gone = det2.members.find((x: any) => x.status === 'LEFT');
+  if (gone) assert.equal((await call('POST', `/api/v1/owner/vikundi/members/${gone.id}/restore`, owner, { confirmPassword: 'OwnerPass2026' })).body.status, 'PENDING_FEE');
+  // SMS kwa viongozi
+  const sm = await call('POST', `/api/v1/owner/vikundi/${groupId}/sms`, owner, { to: 'LEADERS', text: 'Mkutano wa viongozi Jumamosi saa 4', confirmPassword: 'OwnerPass2026' });
+  assert.equal(sm.status, 200, JSON.stringify(sm.body));
+  assert.equal(sm.body.count, 3);
+  // historia
+  const hist = (await call('GET', `/api/v1/owner/vikundi/${groupId}/history`, owner)).body.history;
+  for (const a of ['VIKUNDI_PHONE_CHANGED', 'VIKUNDI_LEADER_CHANGED', 'VIKUNDI_HELP_CREATED', 'VIKUNDI_GROUP_SMS']) assert.ok(hist.some((h: any) => h.action === a), a);
+  void target;
+});

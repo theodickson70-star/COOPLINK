@@ -9,6 +9,7 @@ import { staffWith } from '../../lib/reminders';
 import { PROVIDER_LABEL, providerReady, resolvePayout, startPayout, syncPayout, type PayoutProvider } from '../../lib/vikundi-payout';
 import { ABLINER_MIN_PAYOUT, ablinerBalance, ablinerConfig } from '../../lib/abliner';
 import { accountNo, fmtAccount } from '../../lib/vikundi-account';
+import { changePersonPhone, groupHealth, groupHistory, HELP_CATEGORIES, HELP_STATUS, restoreMember, setLeader } from '../../lib/vikundi-support';
 import { getCapabilities, teepayConfig } from '../../lib/teepay';
 import { isVicoba, markLoanDisbursed, markShareoutLinePaid, vicobaState } from '../../lib/vicoba';
 import { z } from 'zod';
@@ -20,7 +21,7 @@ import { requirePermission, requireReauth } from '../../middleware/auth';
 import { audit } from '../../lib/audit';
 import { getSetting, setSetting } from '../../lib/settings';
 import { fmt2 } from '../../lib/money';
-import { addMember, local, markExpensePaid, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
+import { addMember, local, smsVk, vkText, markExpensePaid, retryFailedVikundiSms, vikundiSmsHealth, lastAccessSms, resendAccess, smsNewMember, sendWelcome, groupBalance, memberTotals, smsExpensePaid, syncVikundiPayment, vkName, vkNext, VK_APPROVALS, VK_CATEGORIES, VK_ROLES, VK_TYPES } from '../../lib/vikundi';
 
 export const ownerVikundiRouter = Router();
 const G = schema.vikundiGroups;
@@ -47,7 +48,9 @@ ownerVikundiRouter.get('/', requirePermission('vikundi.read'), ah(async (_req, r
     (select count(*) as n, coalesce(sum(principal), 0) as t from vikundi_loans where status = 'APPROVED') b,
     (select count(*) as n, coalesce(sum((l->>'payout')::numeric), 0) as t from vikundi_shareouts s, jsonb_array_elements(coalesce(s.lines, '[]'::jsonb)) l
       where s.status = 'APPROVED' and l->>'paidAt' is null and (l->>'payout')::numeric > 0) c`)).rows;
-  res.json({ groups: rows.map((r) => ({ ...r, accountNo: fmtAccount(accountNo(String(r.code))) })), totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee, smsHealth: await vikundiSmsHealth() });
+  const health = await groupHealth();
+  const [hq] = (await db.execute<{ n: number }>(sql`select count(*)::int as n from vikundi_help_requests where status in ('OPEN', 'IN_PROGRESS')`)).rows;
+  res.json({ helpOpen: hq.n, groups: rows.map((r) => ({ ...r, accountNo: fmtAccount(accountNo(String(r.code))), issues: health[String(r.id)] ?? [] })), totals: { ...t, payoutQueue: q.n, payoutTotal: q.total }, types: VK_TYPES, joinFee: (await getSetting('vikundi')).joinFee, smsHealth: await vikundiSmsHealth() });
 }));
 
 const leader = z.object({ name: z.string().trim().max(80).optional(), phone: phoneSchema });
@@ -248,6 +251,106 @@ ownerVikundiRouter.post('/shareouts/:id/lines/:memberId/paid', requirePermission
   res.json({ shareout: r.shareout });
 }));
 
+// ------------------------------ v2.20: MSAADA KWA VIKUNDI ------------------------------
+const HR = schema.vikundiHelpRequests;
+/** Maombi ya msaada ya vikundi vyote (yaliyo wazi kwanza) */
+ownerVikundiRouter.get('/help', requirePermission('vikundi.read'), ah(async (req, res) => {
+  const all = req.query.status === 'all';
+  const rows = (await db.execute<Record<string, unknown>>(sql`
+    select h.id, h.request_no as "requestNo", h.category, h.details, h.status, h.messages, h.new_phone as "newPhone", h.new_phone_name as "newPhoneName",
+      h.target_member_id as "targetMemberId", h.created_at as "createdAt", h.updated_at as "updatedAt", h.resolved_at as "resolvedAt",
+      g.id as "groupId", g.name as "groupName", g.code as "groupCode",
+      cp.name as "byName", cm.role as "byRole", cp.phone as "byPhone",
+      tp.name as "targetName", tm.member_no as "targetNo", tp.phone as "targetPhone"
+    from vikundi_help_requests h join vikundi_groups g on g.id = h.group_id
+    join vikundi_members cm on cm.id = h.created_by_member_id join vikundi_people cp on cp.id = cm.person_id
+    left join vikundi_members tm on tm.id = h.target_member_id left join vikundi_people tp on tp.id = tm.person_id
+    ${all ? sql`` : sql`where h.status in ('OPEN', 'IN_PROGRESS')`}
+    order by (h.status in ('OPEN', 'IN_PROGRESS')) desc, h.created_at desc limit 300`)).rows;
+  res.json({ requests: rows.map((r) => ({ ...r, byPhone: local(r.byPhone as string), targetPhone: r.targetPhone ? local(r.targetPhone as string) : null, newPhone: r.newPhone ? local(r.newPhone as string) : null })),
+    categories: HELP_CATEGORIES, statuses: HELP_STATUS });
+}));
+/** Kujibu ombi la msaada / kubadilisha hali yake. Kiongozi aliyeomba anajulishwa kwa SMS. */
+ownerVikundiRouter.post('/help/:id/reply', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ text: z.string().trim().min(2, 'Andika jibu').max(1000), status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'REJECTED']).optional() }).parse(req.body);
+  const h = await db.query.vikundiHelpRequests.findFirst({ where: eq(HR.id, id) });
+  if (!h) throw notFound('Ombi');
+  const me = await db.query.users.findFirst({ where: eq(schema.users.id, req.auth!.userId) });
+  const status = b.status ?? (h.status === 'OPEN' ? 'IN_PROGRESS' : h.status);
+  const msgs = [...(h.messages ?? []), { from: 'COOPLINK' as const, name: me?.fullName?.split(' ')[0] ?? 'CoopLink', text: b.text, at: new Date().toISOString() }];
+  const g = (await db.query.vikundiGroups.findFirst({ where: eq(G.id, h.groupId) }))!;
+  const by = (await db.execute<{ phone: string; name: string }>(sql`select p.phone, p.name from vikundi_members m join vikundi_people p on p.id = m.person_id where m.id = ${h.createdByMemberId}`)).rows[0];
+  await db.transaction(async (tx) => {
+    await tx.update(HR).set({ messages: msgs, status, handledById: req.auth!.userId, resolvedAt: ['RESOLVED', 'REJECTED'].includes(status) ? new Date() : null, updatedAt: new Date() }).where(eq(HR.id, id));
+    await audit(tx, req, { action: 'VIKUNDI_HELP_UPDATED', entity: 'VikundiHelpRequest', entityId: id, after: { groupId: h.groupId, requestNo: h.requestNo, status } });
+    if (by) await smsVk(tx, 'VIKUNDI_SUPPORT', by.phone, vkText(g.name, `Ombi la msaada #${h.requestNo}: ${HELP_STATUS[status as keyof typeof HELP_STATUS].toLowerCase()}. Soma jibu la CoopLink kwenye cooplink.site/vikundi`), id);
+  });
+  scheduleFlush(300);
+  res.json({ ok: true, status });
+}));
+/** Ombi la kubadilisha namba: wafanyakazi wanalitekeleza (nenosiri) — taarifa zote zinakwenda namba mpya */
+ownerVikundiRouter.post('/help/:id/apply-phone', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  z.object({ confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  const h = await db.query.vikundiHelpRequests.findFirst({ where: eq(HR.id, id) });
+  if (!h) throw notFound('Ombi');
+  if (h.category !== 'CHANGE_PHONE' || !h.newPhone || !h.targetMemberId) throw badRequest('Ombi hili si la kubadilisha namba');
+  if (!['OPEN', 'IN_PROGRESS'].includes(h.status)) throw conflict('Ombi hili tayari limefungwa');
+  const t = await db.query.vikundiMembers.findFirst({ where: eq(schema.vikundiMembers.id, h.targetMemberId) });
+  if (!t) throw notFound('Mjumbe');
+  const r = await changePersonPhone(t.personId, h.newPhone, { by: req.auth!.userId, reason: `Ombi la msaada #${h.requestNo}` });
+  const me = await db.query.users.findFirst({ where: eq(schema.users.id, req.auth!.userId) });
+  await db.update(HR).set({ status: 'RESOLVED', resolvedAt: new Date(), handledById: req.auth!.userId, updatedAt: new Date(),
+    messages: [...(h.messages ?? []), { from: 'COOPLINK', name: me?.fullName?.split(' ')[0] ?? 'CoopLink', text: `Namba imebadilishwa kuwa ${local(r.phone)}. SMS na kuingia sasa vinatumia namba mpya.`, at: new Date().toISOString() }] }).where(eq(HR.id, id));
+  res.json({ ok: true, phone: local(r.phone) });
+}));
+
+// ------------------------------ ZANA ZA KUTATUA (nenosiri kila moja) ------------------------------
+ownerVikundiRouter.post('/members/:id/phone', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ phone: phoneSchema, reason: z.string().trim().min(5, 'Eleza sababu').max(200), confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  const t = await db.query.vikundiMembers.findFirst({ where: eq(schema.vikundiMembers.id, id) });
+  if (!t) throw notFound('Mjumbe');
+  const r = await changePersonPhone(t.personId, b.phone, { by: req.auth!.userId, reason: b.reason });
+  res.json({ ok: true, phone: local(r.phone) });
+}));
+ownerVikundiRouter.post('/:id/leader', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ role: z.enum(['MWENYEKITI', 'KATIBU', 'MWEKA_HAZINA']), memberId: z.string().uuid(), confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  res.json(await setLeader(id, b.role, b.memberId, req.auth!.userId));
+}));
+ownerVikundiRouter.post('/members/:id/restore', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  z.object({ confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  res.json(await restoreMember(id, req.auth!.userId));
+}));
+/** SMS kutoka CoopLink kwa wajumbe wote hai au viongozi wa kikundi */
+ownerVikundiRouter.post('/:id/sms', requirePermission('vikundi.manage'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  const b = z.object({ to: z.enum(['ALL', 'LEADERS']), text: z.string().trim().min(5).max(130), confirmPassword: z.string().optional(), confirmCode: z.string().optional() }).parse(req.body);
+  await requireReauth(req);
+  const g = await db.query.vikundiGroups.findFirst({ where: eq(G.id, id) });
+  if (!g) throw notFound('Kikundi');
+  const phones = (await db.execute<{ phone: string }>(sql`select p.phone from vikundi_members m join vikundi_people p on p.id = m.person_id
+    where m.group_id = ${id} and m.status ${b.to === 'ALL' ? sql`in ('ACTIVE', 'PENDING_FEE')` : sql`in ('ACTIVE', 'PENDING_FEE') and m.role <> 'MWANACHAMA'`}`)).rows.map((r) => r.phone);
+  if (!phones.length) throw badRequest('Hakuna wa kutumiwa');
+  await db.transaction(async (tx) => {
+    await smsVk(tx, 'VIKUNDI_SUPPORT', phones, vkText(g.name, `CoopLink: ${b.text}`), id);
+    await audit(tx, req, { action: 'VIKUNDI_GROUP_SMS', entity: 'VikundiGroup', entityId: id, after: { groupId: id, to: b.to, count: phones.length, text: b.text } });
+  });
+  scheduleFlush(300);
+  res.json({ ok: true, count: phones.length });
+}));
+ownerVikundiRouter.get('/:id/history', requirePermission('vikundi.read'), ah(async (req, res) => {
+  const { id } = uuidParam.parse(req.params);
+  res.json({ history: await groupHistory(id) });
+}));
+
 ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req, res) => {
   const { id } = uuidParam.parse(req.params);
   const g = await db.query.vikundiGroups.findFirst({ where: eq(G.id, id) });
@@ -267,7 +370,8 @@ ownerVikundiRouter.get('/:id', requirePermission('vikundi.read'), ah(async (req,
   const rsms = ids.length ? Object.fromEntries((await db.execute<{ ref: string; status: string; error: string | null }>(sql`
     select distinct on (reference_id) reference_id as ref, status::text as status, error from sms_logs
     where kind = 'VIKUNDI_RECEIPT' and reference_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)}) order by reference_id, created_at desc`)).rows.map((r) => [r.ref, r])) : {};
-  res.json({ group: { ...g, accountNo: fmtAccount(accountNo(g.code)) }, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance,
+  const health = (await groupHealth(g.id))[g.id] ?? [];
+  res.json({ health, group: { ...g, accountNo: fmtAccount(accountNo(g.code)) }, members: members.map((m) => ({ ...m, accessSms: sms[m.phone] ?? null })), balance,
     payments: (payments.rows as { id: string }[]).map((p) => ({ ...p, receiptSms: rsms[p.id] ?? null })), expenses, smsHealth: await vikundiSmsHealth(g.id), vicoba: isVicoba(g) ? await vicobaState(g) : null, roles: VK_ROLES, categories: VK_CATEGORIES, types: VK_TYPES });
 }));
 
